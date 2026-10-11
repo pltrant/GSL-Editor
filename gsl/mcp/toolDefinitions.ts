@@ -65,7 +65,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                         },
                     ],
                     description:
-                        "GSL script number or array of script numbers to fetch.",
+                        "GSL script number or array of script numbers to fetch. Each number may be " +
+                        'an integer or a numeric string (e.g. 24262 or "24262").',
                 },
                 instance: {
                     type: "string",
@@ -110,7 +111,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                         },
                     ],
                     description:
-                        "GSL script number or array of script numbers to diff.",
+                        "GSL script number or array of script numbers to diff. Each number may be " +
+                        'an integer or a numeric string (e.g. 24262 or "24262").',
                 },
                 baseInstance: {
                     type: "string",
@@ -215,7 +217,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                 roomId: {
                     type: "integer",
                     minimum: 1,
-                    description: "The room ID to look up.",
+                    description:
+                        "The room ID to look up, as an integer or a numeric string.",
                 },
                 instance: {
                     type: "string",
@@ -249,7 +252,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                 existenceId: {
                     type: "integer",
                     description:
-                        "The existence ID to look up. Negative IDs are permanent (PID'd) and stable across reloads.",
+                        "The existence ID to look up, as an integer or a numeric string. " +
+                        "Negative IDs are permanent (PID'd) and stable across reloads.",
                 },
                 instance: {
                     type: "string",
@@ -360,7 +364,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                     type: "integer",
                     minimum: 1,
                     maximum: 999999,
-                    description: "The script ID to look up.",
+                    description:
+                        "The script ID to look up, as an integer or a numeric string " +
+                        '(e.g. 24262 or "24262").',
                 },
                 instance: {
                     type: "string",
@@ -432,7 +438,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                     type: "integer",
                     minimum: 1,
                     maximum: 999999,
-                    description: "The global table ID to look up.",
+                    description:
+                        "The global table ID to look up, as an integer or a numeric string.",
                 },
                 instance: {
                     type: "string",
