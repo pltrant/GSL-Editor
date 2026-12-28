@@ -142,8 +142,11 @@ let keepAliveIntervalMillis = DEFAULT_KEEPALIVE_INTERVAL_MILLIS;
 const rx_prompt_only = /^(?:GN?>|>)+$/;
 
 /**
- * A login with this set is refused unless EAccess reports the game as
- * DEVELOPMENT, before any game connection is made.
+ * A login with `requireDevelopment` set is refused unless EAccess reports the
+ * game as DEVELOPMENT. One with `requireLaunch` is refused unless EAccess
+ * reports it as DEVELOPMENT exactly when `development` says so and sends it to
+ * `address`, a host and port. Both are checked before any game connection is
+ * made.
  */
 export type InitOptions = {
     login: {
@@ -152,6 +155,7 @@ export type InitOptions = {
         character: string;
         password: string;
         requireDevelopment?: boolean;
+        requireLaunch?: { development: boolean; address: string };
     };
     console: { log: (...args: any[]) => void };
     downloadLocation: string;
@@ -683,17 +687,24 @@ export const withClientForInstance = async <T>(
     return processor.enqueueTask(initOptions, task);
 };
 
+/** A login that names what EAccess must report before the game is connected */
+export type GatedLogin = InitOptions["login"] &
+    (
+        | { requireDevelopment: true }
+        | { requireLaunch: { development: boolean; address: string } }
+    );
+
 /**
  * Runs `task` on its own login, outside the task queues, for a process that
- * does one job and exits. Only a Dev login is taken: `requireDevelopment` is
- * checked before the game is connected. Nothing logs, retries or reconnects.
+ * does one job and exits. The login must name its gate, which is checked
+ * before the game is connected. Nothing logs, retries or reconnects.
  * The session logs out after the task resolves, unless the task left the script
  * editor open, in which case the socket is dropped instead: `quit` there would
  * write the buffer. If the task rejects, the connection drops or `signal`
  * aborts, the socket is dropped without logging out: see `EditorClient.drop`.
  */
 export const withOneShotEditorClient = <T>(
-    login: InitOptions["login"] & { requireDevelopment: true },
+    login: GatedLogin,
     task: ClientTask<Promise<T>>,
     signal?: AbortSignal,
 ): Promise<T> => new EditorClient({}).runOneShot(login, task, signal);
@@ -739,6 +750,8 @@ class EditorClient extends BaseGameClient {
     private endKeepAlive: (() => void) | undefined;
     /** Set while the script editor is open, where `quit` writes the buffer */
     private editorOpen = false;
+    /** Where EAccess sent the last login, without its key */
+    launched?: { gamecode: string; host: string; port: number };
 
     matchesLogin(login: InitOptions["login"]): boolean {
         return ["account", "instance", "character"].every(
@@ -776,7 +789,7 @@ class EditorClient extends BaseGameClient {
 
     /** @see withOneShotEditorClient */
     runOneShot<T>(
-        login: InitOptions["login"] & { requireDevelopment: true },
+        login: GatedLogin,
         task: ClientTask<Promise<T>>,
         signal?: AbortSignal,
     ): Promise<T> {
@@ -1415,8 +1428,14 @@ class EditorClient extends BaseGameClient {
         const error: any = (e: Error) => {
             error.caught = e;
         };
-        const { account, password, instance, character, requireDevelopment } =
-            this.loginDetails;
+        const {
+            account,
+            password,
+            instance,
+            character,
+            requireDevelopment,
+            requireLaunch,
+        } = this.loginDetails;
         const launch = await EAccessClient.quickLogin(
             account,
             password,
@@ -1434,6 +1453,25 @@ class EditorClient extends BaseGameClient {
                 `Refusing to connect: EAccess does not report ${instance} as DEVELOPMENT.`,
             );
         }
+        if (
+            requireLaunch &&
+            launch.loginDetails.development !== requireLaunch.development
+        ) {
+            throw new Error(
+                `Refusing to connect: EAccess reports ${instance} as ${launch.loginDetails.development ? "a" : "no"} DEVELOPMENT game.`,
+            );
+        }
+        const address = `${sal.gamehost}:${sal.gameport}`;
+        if (requireLaunch && address !== requireLaunch.address) {
+            throw new Error(
+                `Refusing to connect: EAccess sends ${instance} to ${address}, not to ${requireLaunch.address}.`,
+            );
+        }
+        this.launched = {
+            gamecode: sal.gamecode,
+            host: sal.gamehost,
+            port: sal.gameport,
+        };
         throwIfAborted(abortSignal, "Editor client login cancelled.");
         // Destroyed during the play.net login, e.g. replaced by the task
         // queue: connecting now would log in over its replacement.

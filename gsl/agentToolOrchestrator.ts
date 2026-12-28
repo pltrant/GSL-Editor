@@ -34,6 +34,24 @@ export interface AgentToolOrchestratorDeps {
 }
 
 // ---------------------------------------------------------------------------
+// The /ss command
+// ---------------------------------------------------------------------------
+
+/** What `/ss` calls each GemStone server */
+export const GS_GAME_CODES: Record<GameInstance, string> = {
+    dev: "GS4D",
+    prime: "GS4",
+    platinum: "GS4X",
+    test: "GST",
+    shattered: "GSF",
+};
+export const rx_missing_script = /^Invalid script|^Script \d+ does not exist\./;
+/** The last line of the answer to `/ss <number> <game> raw` */
+export const rx_show_script_end = new RegExp(
+    `^On |^Unspecified Date|${rx_missing_script.source}`,
+);
+
+// ---------------------------------------------------------------------------
 // ToolOrchestrator
 // ---------------------------------------------------------------------------
 
@@ -306,27 +324,19 @@ export class AgentToolOrchestrator {
                       test: "DRT",
                       shattered: "DRF",
                   }
-                : {
-                      dev: "GS4D",
-                      prime: "GS4",
-                      platinum: "GS4X",
-                      test: "GST",
-                      shattered: "GSF",
-                  };
+                : GS_GAME_CODES;
             // DR reports missing scripts after the Game header; GS can report
             // them before it. Recognize the error on either side of the header.
             const output = await this.executeShowCommand(
                 client,
                 `/ss ${scriptId} ${gameCodes[instance]} raw`,
                 /^Game: /,
-                /^On |^Unspecified Date|^Invalid script|^Script \d+ does not exist\./,
-                /^Invalid script|^Script \d+ does not exist\./,
+                rx_show_script_end,
+                rx_missing_script,
             );
             const error = output
                 .split("\n")
-                .find((line) =>
-                    /^Invalid script|^Script \d+ does not exist\./.test(line),
-                );
+                .find((line) => rx_missing_script.test(line));
             if (error) throw new Error(error);
             return output;
         });

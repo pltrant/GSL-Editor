@@ -318,3 +318,113 @@ node gsl/devUpload/devUpload.bundle.js interactive --config ~/.gsl/loginConfig.u
 
 The output is free text for a person, not a format. The exit code is the
 contract: 0 only when every script was uploaded and compiled, 1 otherwise.
+
+## Roll Sessions Tool
+
+A second standalone tool holds the game sessions for one roll: it logs in
+once on each server it is given, and then deploys, rolls in and reads
+scripts as its caller tells it, one command at a time. It is for a trusted
+automation that rolls scripts between servers. It knows nothing about the
+order of a roll or its rules. It is not an MCP tool and no agent tool
+exposes it.
+
+`npm run compile` builds it to `gsl/rollSessions/rollSessions.bundle.js`,
+one self-contained file like the Dev upload tool's.
+
+```sh
+node rollSessions.bundle.js --config ~/.gsl/loginConfig.roll.json dev prime shattered platinum
+```
+
+The servers are `dev`, `prime`, `shattered`, `platinum` and `test`. The
+login config is in the MCP server's format and must be passed as `--config`:
+`GSL_LOGIN_CONFIG_FILE` is not used. The password comes from `GSL_PASSWORD`.
+For each server named, the config must have its instance and exactly one
+character:
+
+```json
+{
+  "account": "YOUR_PLAY_NET_ACCOUNT",
+  "devInstance": "GS4D",
+  "devCharacter": "YourRoller",
+  "primeInstance": "GS3",
+  "primeCharacter": "YourRoller",
+  "shatteredInstance": "GSF",
+  "shatteredCharacter": "YourRoller",
+  "platinumInstance": "GSX",
+  "platinumCharacter": "YourRoller"
+}
+```
+
+The instances are fixed in the tool, as above and `GST` for test. The run is
+refused before any login if a server is not in the config or has another
+instance there. A login is refused before the game is connected unless the
+login service sends it to that server's own host and port, which are fixed in
+the tool too, and reports the game as `DEVELOPMENT` for `dev` and `platinum`
+and for no other server. If a server moves to another address, the tool
+refuses it until `SERVERS` in `rollSessions.ts` has the new one. Give the
+tool characters of its own: the game allows one session per character. The
+tool refuses to run in an agent session, judged by the environment.
+
+The first line on stdout that is not an event says who is logged in, with
+the game code, host and port that the login service gave for each server.
+A server whose login failed is `failed` there with the reason, and the
+others stay open:
+
+```json
+{"tool":"gsl-roll-sessions","interface":1,"outcome":"ok","detail":"","sessions":[
+  {"server":"dev","character":"YourRoller","outcome":"ok","detail":"","gamecode":"...","host":"...","port":0},
+  {"server":"platinum","character":"YourRoller","outcome":"failed","detail":"Quick login timed out after 20000ms."}]}
+```
+
+A run that is refused prints `"outcome":"refused"` with no sessions and
+exits 1. After the first line the tool reads one command per line on stdin
+and answers each with one JSON line, in order:
+
+```
+read <server> <script number>
+deploy <server> <script number>
+rollin <server> <script number>
+quit
+```
+
+```json
+{"answer":"read","server":"prime","script":12345,"outcome":"ok","detail":"","exists":true,"text":"...","author":"W_ACCOUNT","modified":1761800000}
+{"answer":"deploy","server":"prime","script":12345,"outcome":"ok","detail":""}
+```
+
+`read` gives the text as a download normalizes it, with the last modifier
+and the `Last modified:` time of `/ss <number> <game> raw`. It asks for
+those before and after the text, and fails if they changed in between. A
+script the server doesn't have, or a number that was never used, is
+`"exists":false` with the other three `null`. `deploy` sends
+`/deploy script <number> confirm` and `rollin` sends
+`/rollin script <number> confirm`.
+
+`outcome` is one of:
+
+- `ok`: the game confirmed it.
+- `failed`: a clear refusal, with the game's line or the reason in `detail`.
+  For a deploy or a roll-in that covers a frozen script, missing scripting
+  access, a deploy that doesn't compile, a block by script 1, a script that
+  was never deployed and a roll-in that the game reports as failed. A line
+  that is not a command, and a command for a server without a session, are
+  `failed` too, and nothing is sent.
+- `no_answer`: the game did not confirm within 20 seconds (15 for a read),
+  or the connection dropped. A deploy or roll-in may still go through. The
+  tool then sends nothing more to that server, not even a logout: every
+  later command for it is `failed`, and `quit` drops its connection.
+
+While a session is open, a line tells when any GM on that server deploys a
+script, the tool's own character included. It can come at any time, also
+before the first line and between a command and its answer. A script's own
+text can look like one while it is read, so an event is a reason to stop
+and never proof of a deploy:
+
+```json
+{"event":"deploy","server":"dev","script":12345,"by":"Name"}
+```
+
+`quit` logs every session out and exits 0. When stdin closes instead, the
+tool drops every connection without sending anything more and exits 1, and
+a last line that has no line break is never run. A caller must keep stdin
+open until it has read its last answer. The password is never printed.
