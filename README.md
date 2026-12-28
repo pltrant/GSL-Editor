@@ -272,9 +272,10 @@ the interactive command handles those after a warning.
 An automation that drives this tool gives it a clean environment.
 
 Text is refused before login if the editor would not take it as sent: a blank
-or whitespace-only line, a line starting with `~`, a line over 118 characters,
-a character outside printable ASCII and tab, trailing whitespace on the last
-line, or more than 39,998 lines. CRLF line endings are accepted.
+line, a line starting with `~`, a line over 118 characters, a character
+outside printable ASCII and tab, or more than 39,998 lines. Trailing
+whitespace on the last line is refused too, since the read-back can't check
+it. A line of only spaces is not blank. CRLF line endings are accepted.
 
 Every write attempt is appended as a JSON line to the audit log, before the
 text is sent and again with its result. Set the path with `--audit-log`; the

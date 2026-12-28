@@ -276,4 +276,43 @@ suite("ToolOrchestrator", () => {
             message: /empty script/,
         });
     });
+
+    test("uploadAndCompileScript refuses text that would leave the editor", async () => {
+        // No login is asked for: nothing may reach the game.
+        const orch = new AgentToolOrchestrator(
+            makeDeps({
+                getCredentials: async () => {
+                    throw new Error("asked for a login");
+                },
+            }),
+        );
+        for (const [content, problem] of [
+            // A blank line ends the upload, and the rest are commands.
+            [": start\n\nQ\n/deploy script 5 confirm\n", /line 2: blank line/],
+            [": start\r\n\r\nQ\r\n", /line 2: blank line/],
+            [": start\n~\nQ\n", /line 2: starts with ~/],
+            [": start\rQ\n", /line 1: character U\+000D/],
+            [": start\n\x00\n", /line 2: character U\+0000/],
+            // A long line is split, and its tail can start with `~`.
+            [`: start\n${"x".repeat(119)}\n`, /line 2: 119 characters/],
+            // A full buffer ends the upload too.
+            ["!\n".repeat(39_999), /39999 lines, limit 39998/],
+            [": start\n" + "\n".repeat(21), /line 21: blank line; 1 more$/],
+        ] as const) {
+            await assert.rejects(
+                () => orch.uploadAndCompileScript(content),
+                (error: Error) =>
+                    error.message.startsWith(
+                        "The script editor would not take this text as sent: ",
+                    ) && problem.test(error.message),
+                JSON.stringify(content.slice(0, 40)),
+            );
+        }
+        // Text as a download has it gets as far as the login.
+        await assert.rejects(
+            () =>
+                orch.uploadAndCompileScript(': start\r\n\tmsgp "x"\r\n \r\n. '),
+            { message: "asked for a login" },
+        );
+    });
 });

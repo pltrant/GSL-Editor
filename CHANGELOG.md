@@ -31,6 +31,11 @@ All notable changes to the GSL Editor extension will be documented in this file.
   it at the real directory. On macOS and Linux, root-owned system symlinks,
   such as `/tmp` on macOS, are still allowed unless the server runs as root.
   On Windows, every symlink or junction in the path is refused.
+- `gsl_compile_check` now refuses text that the script editor would not take
+  as sent: a blank line, a line that starts with `~`, a line over 118
+  characters, a character that isn't printable ASCII or a tab, or more
+  than 39,998 lines. The editor took the lines after a blank one as
+  commands. The error gives the line numbers.
 - `gsl_download_script` no longer reads git settings for a new file's line
   endings. It uses the OS default until the file exists.
 - `gsl_download_script` now replaces an existing file instead of writing into

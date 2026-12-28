@@ -795,7 +795,6 @@ suite("Dev upload tool", function () {
         for (const [name, text, detail] of [
             ["an empty file", "", /line 1: blank line/],
             ["a blank line", "first\n\nthird\n", /line 2: blank line/],
-            ["a whitespace-only line", "first\n \t\n", /line 2: blank line/],
             ["a trailing blank line", "first\n\n", /line 2: blank line/],
             ["a leading ~", "first\n~second\n", /line 2: starts with ~/],
             [

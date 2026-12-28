@@ -8,6 +8,7 @@ import {
     ScriptCompileResults,
     withClientForInstance,
 } from "./editorClient";
+import { listProblems, textProblems } from "./scriptText";
 import { throwOnControlCharacters } from "./strings";
 
 // ---------------------------------------------------------------------------
@@ -361,13 +362,22 @@ export class AgentToolOrchestrator {
 
     /**
      * Uploads script content to the game's safety script on the dev server for
-     * compilation, and returns the compile results.
+     * compilation, and returns the compile results. Text that the editor would
+     * not take as sent is refused: the lines after a blank one would run as
+     * commands of the game.
      */
     async uploadAndCompileScript(
         content: string,
     ): Promise<ScriptCompileResults> {
         if (!content || content.match(/^\s*$/)) {
             throw new Error("Cannot upload an empty script file.");
+        }
+        // CRLF is a line end, as below. A lone CR is refused.
+        const problems = textProblems(content.replace(/\r\n/g, "\n"));
+        if (problems.length > 0) {
+            throw new Error(
+                `The script editor would not take this text as sent: ${listProblems(problems)}`,
+            );
         }
         return this.withClient("dev", async (client, creds) => {
             const safetyScript = creds.instance.startsWith("DR")

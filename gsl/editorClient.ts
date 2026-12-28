@@ -76,7 +76,12 @@ const rx_login_complete =
     /^ \* (?<name>\S+) \[(?<account>\S+) \((?<client>[^\)]+)\) (?<index>\d+)] joins the adventure\.$/;
 
 const rx_quest_status = /QUEST STATUS/;
-const rx_aborted = /(?:Script edit|Modification) aborted\./;
+/**
+ * The editor's closing lines, `rx_aborted` and `rx_compiled`, are whole lines
+ * with at most its prompt in front: a compile error can quote a script line
+ * with the same words.
+ */
+const rx_aborted = /^(?:Edt:)?(?:Script edit|Modification) aborted\.$/;
 /** Followed only for the requested script, and only ever with `/mv` */
 const rx_getverb =
     /Error: Script #(?<script>\d+) is a verb\. Please use \/mv (?<verb>.+?) instead\./;
@@ -95,7 +100,7 @@ const rx_compile_fail =
 
 const rx_compile_error = /^\s*(?<line>\d+)\s:\s(?<message>.*?)$/;
 
-const rx_compiled = /Compile ok\./;
+const rx_compiled = /^(?:Edt:)?Compile ok\.$/;
 
 const rx_modified =
     /On\s(?<dow>\w+)\s(?<month>\w+) \s?(?<day>\d+) (?<hh>\d+)\:(?<mm>\d+)\:(?<ss>\d+) (?<year>\d+)$/;
@@ -1328,7 +1333,13 @@ class EditorClient extends BaseGameClient {
                     resolve(compileResults);
                     return;
                 }
-                if (rx_ready.test(line)) {
+                // Only once: a later line with these words, such as a compile
+                // error that quotes the script, would send the lines again,
+                // and by then the editor takes them as commands.
+                if (
+                    compileResults.status === ScriptCompileStatus.Unknown &&
+                    rx_ready.test(line)
+                ) {
                     compileResults.status = ScriptCompileStatus.Uploading;
                     lines.forEach((line) => this.send(line));
                     compileResults.status = ScriptCompileStatus.Uploaded;
