@@ -146,6 +146,11 @@ export function executeRolloutCommand(
             if (
                 /^(?:Deploy request failed|Rollin request failed|Rollin failed:|Failed to roll in|Could not roll in|The GSL verb .* wasn't found|Invalid .*number|Missing confirm|Usage:|Got the command .*could not find a deployed version)|^(?:Deploying |Rolling in |Script #|Verb ).*blocked/i.test(
                     line,
+                ) ||
+                // Script 13937 and 13938 answer these before the engine sees
+                // the command. The whole line, so nobody's speech matches.
+                /^(?:That .+ is frozen and cannot be deployed\.|That resource is frozen, and cannot be rolled in\.|You do not have scripting access, and thus cannot (?:deploy|rollin) scripts, verbs, tables, or mysteries\.)$/.test(
+                    line,
                 )
             ) {
                 fail(line);

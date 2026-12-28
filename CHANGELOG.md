@@ -22,6 +22,9 @@ All notable changes to the GSL Editor extension will be documented in this file.
 
 ### Changed
 
+- A rollout of a frozen script in GemStone, or by a character without
+  scripting access, now stops at once with the game's line. It used to wait
+  20 seconds and report the outcome as unknown.
 - The MCP server's login-config parse error no longer quotes the JSON
   parser's text, which could echo the account, and its missing
   `GSL_PASSWORD` error no longer names the MCP server.
