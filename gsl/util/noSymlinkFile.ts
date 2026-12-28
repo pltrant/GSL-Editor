@@ -8,10 +8,11 @@ import * as path from "path";
  * planted symlink must not redirect the daemon. An agent can't create a
  * root-owned symlink, so those (macOS /tmp, Fedora Atomic /home) are allowed,
  * unless the daemon is itself root or on Windows, which reports every owner
- * as 0 and has no getuid.
+ * as 0 and has no getuid. Returns the path with those resolved.
  */
-export function refuseSymlinksInPath(filePath: string): void {
+export function refuseSymlinksInPath(filePath: string): string {
     const fullPath = path.resolve(filePath);
+    let realPath = fullPath;
     const trustRootOwned = (process.getuid?.() ?? 0) !== 0;
     for (
         let current = fullPath;
@@ -19,21 +20,37 @@ export function refuseSymlinksInPath(filePath: string): void {
         current = path.dirname(current)
     ) {
         const stats = fs.lstatSync(current, { throwIfNoEntry: false });
-        if (stats?.isSymbolicLink() && !(trustRootOwned && stats.uid === 0)) {
-            throw new Error(
-                `${fullPath} has a symlink in its path; use the real path.`,
+        if (!stats?.isSymbolicLink()) continue;
+        if (!(trustRootOwned && stats.uid === 0)) {
+            throw symlinkError(fullPath);
+        }
+        // Resolving the deepest one resolves any above it.
+        if (realPath === fullPath) {
+            realPath = path.join(
+                fs.realpathSync(current),
+                path.relative(current, fullPath),
             );
         }
     }
+    return realPath;
+}
+
+function symlinkError(fullPath: string): Error {
+    return new Error(
+        `${fullPath} has a symlink in its path; use the real path.`,
+    );
 }
 
 /**
  * Reads a regular file for an MCP tool with `refuseSymlinksInPath`'s guarantee.
  * O_NOFOLLOW and fstat check the opened file itself if the path is swapped
  * after that check, and O_NONBLOCK stops a FIFO hanging the open. Windows lacks
- * both flags (undefined ORs as 0), so the swap stays possible there. Swapping a
- * parent directory stays possible everywhere, but only reaches a regular file
- * with the same name, and callers only use .gsl names.
+ * both flags (undefined ORs as 0), so the swap stays possible there. On Linux,
+ * the kernel's own path for the opened file shows whether a parent directory was
+ * swapped, except that a root-owned link in a folder the caller can write can
+ * still be swapped for another link. Elsewhere any such swap stays possible, but
+ * only reaches a regular file with the same name, and callers only use .gsl
+ * names.
  *
  * Hard links stay open: gsl_compile_check can read an outside file through one
  * if a sandbox allows the link. An `nlink` check doesn't close this, as a
@@ -42,7 +59,7 @@ export function refuseSymlinksInPath(filePath: string): void {
  * `extraFlags` is ORed into the open flags.
  */
 export function readFileNoSymlink(filePath: string, extraFlags = 0): string {
-    refuseSymlinksInPath(filePath);
+    const realPath = refuseSymlinksInPath(filePath);
     const fullPath = path.resolve(filePath);
     const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
     const fd = fs.openSync(
@@ -53,6 +70,12 @@ export function readFileNoSymlink(filePath: string, extraFlags = 0): string {
         if (!fs.fstatSync(fd).isFile()) {
             throw new Error(`${fullPath} is not a regular file.`);
         }
+        if (
+            process.platform === "linux" &&
+            fs.readlinkSync(`/proc/self/fd/${fd}`) !== realPath
+        ) {
+            throw symlinkError(fullPath);
+        }
         return fs.readFileSync(fd, "utf8");
     } finally {
         fs.closeSync(fd);
@@ -61,11 +84,12 @@ export function readFileNoSymlink(filePath: string, extraFlags = 0): string {
 
 /**
  * Writes a file for an MCP tool by renaming a new file over it. Nothing is
- * written through an existing file, so neither a hard link nor a symlink swapped
- * in at the file itself after the check can redirect the write. Swapping a
- * parent directory has `readFileNoSymlink`'s limit. A replaced file's mode isn't
- * kept. The temp name is dot-prefixed because a name starting with the script
- * number would match the extension's `S[0-9]{5}.*` language pattern.
+ * written through an existing file, so neither a hard link nor a symlink
+ * swapped in at the file itself after the check can redirect the write.
+ * Swapping a parent directory still can, to a file with the same name. A
+ * replaced file's mode isn't kept. The temp name is dot-prefixed because a name
+ * starting with the script number would match the extension's `S[0-9]{5}.*`
+ * language pattern.
  */
 export function writeFileNoSymlink(filePath: string, text: string): void {
     refuseSymlinksInPath(filePath);

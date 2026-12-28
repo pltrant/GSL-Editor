@@ -821,6 +821,19 @@ suite("MCP File Symlink Refusal", () => {
         assertRefused(await withSwappedPath(() => compileCheck("swap.gsl")));
     });
 
+    test("compile refuses a parent swapped for a symlink", async function () {
+        if (process.platform !== "linux") this.skip();
+        fs.mkdirSync(path.join(dir, "real"));
+        fs.writeFileSync(path.join(dir, "real", "a.gsl"), SECRET);
+        fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+
+        assertRefused(
+            await withSwappedPath(() =>
+                compileCheck(path.join("link", "a.gsl")),
+            ),
+        );
+    });
+
     test("compile refuses a non-.gsl path", async () => {
         fs.writeFileSync(path.join(dir, "notes.txt"), SECRET);
 

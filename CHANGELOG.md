@@ -30,7 +30,9 @@ All notable changes to the GSL Editor extension will be documented in this file.
   path instead. If your download location is reached through a symlink, point
   it at the real directory. On macOS and Linux, root-owned system symlinks,
   such as `/tmp` on macOS, are still allowed unless the server runs as root.
-  On Windows, every symlink or junction in the path is refused.
+  On Windows, every symlink or junction in the path is refused. On Linux, a
+  read is also refused if its folder is swapped for a symlink while the file
+  is opened.
 - `gsl_compile_check` now refuses text that the script editor would not take
   as sent: a blank line, a line that starts with `~`, a line over 118
   characters, a character that isn't printable ASCII or a tab, or more
