@@ -40,6 +40,11 @@ All notable changes to the GSL Editor extension will be documented in this file.
 - The MCP server's login-config parse error no longer quotes the JSON
   parser's text, which could echo the account, and its missing
   `GSL_PASSWORD` error no longer names the MCP server.
+- Debug logging no longer writes login keys. The MCP daemon's log (with
+  `GSL_MCP_DEBUG=1`) and the extension's "GSL Editor (debug)" output now
+  show a game connection by its host and port, without its key. The
+  extension's output also shows play.net replies, with their keys hidden.
+  Keys in older logs stay there until you clear those logs.
 - `gsl_compile_check` and `gsl_download_script` now refuse a path with a
   symlink anywhere in it, or one that is not a regular file. Use the real
   path instead. If your download location is reached through a symlink, point

@@ -41,8 +41,6 @@ export class ServerConnection extends EventEmitter {
     readonly closed: Promise<void>;
     private resolveClosed!: () => void;
 
-    private options: any;
-
     private debug: boolean;
     private console: { log: (...args: any) => void };
 
@@ -72,8 +70,6 @@ export class ServerConnection extends EventEmitter {
 
         this.socket = new Socket();
         this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
-
-        this.options = options;
 
         this.debug = options.debug === true ? true : false;
         this.console = options.console || global.console;
@@ -107,7 +103,7 @@ export class ServerConnection extends EventEmitter {
         if (this.debug === true) {
             this.console.log(
                 "Connection#connect",
-                JSON.stringify(this.options),
+                JSON.stringify({ host: this.host, port: this.port }),
             );
         }
         if (this.key === null) {
@@ -116,8 +112,8 @@ export class ServerConnection extends EventEmitter {
 
         this.socket.once("connect", () => {
             this.state = ServerConnectionState.Connected;
-            this.send(this.key);
-            this.send("\n");
+            // Not send(), which logs what it writes.
+            this.socket.write(this.key + "\n");
             this.emit("connect");
         });
 

@@ -260,7 +260,11 @@ suite("MCP daemon process isolation", function () {
             daemon.kill("SIGTERM");
             await ended;
 
+            assert.ok(received.startsWith("secret-game-key\n"));
             assert.ok(received.endsWith("quit\n"));
+            const log = stderr.join("\n");
+            assert.match(log, /Connection#connect .*"port":\d+/);
+            assert.doesNotMatch(log, /secret-|test-only/);
             assert.strictEqual(await exited, 0);
             // The exit hook also writes the quit, but only the awaited
             // logout sees the socket close before the daemon exits.
