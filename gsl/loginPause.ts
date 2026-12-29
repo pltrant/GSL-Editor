@@ -44,10 +44,15 @@ export class ServerNotAnsweringError extends Error {
     }
 }
 
+export function isPaused(login: Login): boolean {
+    const pause = silences.get(serverOf(login))?.pause;
+    return pause !== undefined && Date.now() < pause.nextLoginAt;
+}
+
 export function throwIfPaused(login: Login): void {
     const server = serverOf(login);
     const silence = silences.get(server);
-    if (silence?.pause && Date.now() < silence.pause.nextLoginAt) {
+    if (silence?.pause && isPaused(login)) {
         throw new ServerNotAnsweringError(
             server,
             silence.since,

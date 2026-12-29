@@ -124,7 +124,29 @@ not disconnect the others. The daemon exits 30 seconds after its last client
 closes. Startup errors and optional `GSL_MCP_DEBUG=1` diagnostics are written to
 `~/.gsl/mcp-daemon.log`. Set `GSL_MCP_CALL_LOG_DIR` to a folder to log when the
 daemon starts and ends each task, login and login pause, and when a connection
-closes. It never logs commands, scripts or login keys.
+closes. It never logs scripts or login keys.
+
+The `reason` of a `disconnect` line says why the connection closed. If a command
+was running, it ends with `during` and the command, cut down to its name and
+number, or to the first word after `/agent`:
+
+- `closed by the server while idle`: no command was running.
+- `closed by the server during ...`.
+- `failed: ECONNRESET during ...`, or `while idle`: a network error with its code.
+- After `during`, `time` is the keepalive, and `the login` means that
+  the server closed before the character was in the game.
+- `a reply had no end during ...`: the answer started, but its last line didn't
+  come in time.
+- `no reply in time during ...`: the answer didn't come, or a script's text took
+  too long.
+- `a call took over 30 seconds`, `a keepalive failed`, `the login failed`,
+  `shutting down`, or `a task failed` for any other error.
+
+The `detail` of a login's `start` line says why the login was needed. It is
+`first login since the daemon started`, or `again:` and why the last one ended:
+the reason of that `disconnect` line, `the login failed`, or `the login was
+cancelled` if the call ran out of time or the daemon stopped. The second try of a
+failed login starts with `second try:` instead of `again:`.
 
 To allow parallel requests on an instance, add character lists to your existing
 login config file, for example:
@@ -156,6 +178,12 @@ needs one, until the server answers. Requests in between fail at once with an
 error that says when the next login is possible. Connected characters and other
 servers are not affected. The VS Code extension does the same for its own logins.
 Each process counts for itself.
+
+A character logs in to a server again 5 seconds after its last connection there
+has closed, at the earliest. Until then its waiting requests go to any other
+character that is free. This wait doesn't count against the time limit of a
+request. The VS Code extension waits the same way. Each process only knows its own
+connections, so the wait doesn't cover a restart.
 
 After updating the installed MCP bundle or changing worker configuration,
 disconnect all MCP clients, allow the daemon to exit, then reconnect. Clients

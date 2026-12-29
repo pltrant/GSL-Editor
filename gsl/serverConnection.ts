@@ -38,7 +38,7 @@ export class ServerConnection extends EventEmitter {
 
     private socket: Socket;
     /** Resolves once the socket has closed, errored, or been destroyed. */
-    private closed: Promise<void>;
+    readonly closed: Promise<void>;
     private resolveClosed!: () => void;
 
     private options: any;

@@ -5,7 +5,8 @@ import * as path from "path";
 /**
  * Optional log of what the MCP daemon does on its game connections: tasks,
  * logins, login pauses and closed connections. One JSON object per line, in
- * one file per UTC day. The program that starts the daemon reads it.
+ * one file per UTC day. The program that starts the daemon reads it. The
+ * README lists the reasons for a login and a closed connection.
  */
 let logDirectory: string | undefined;
 let warned = false;
@@ -78,11 +79,11 @@ export function logCallStart(
         });
 }
 
-/** Logs that a game connection closed. An error is reduced to known words. */
-export function logDisconnect(login: Login, reason: string | Error): void {
+/** Logs that a game connection closed. */
+export function logDisconnect(login: Login, reason: string): void {
     write({
         event: "disconnect",
-        reason: typeof reason === "string" ? reason : describeFailure(reason),
+        reason,
         from: "daemon",
         instance: login.instance,
         character: login.character,

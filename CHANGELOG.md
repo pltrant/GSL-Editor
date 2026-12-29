@@ -63,6 +63,12 @@ All notable changes to the GSL Editor extension will be documented in this file.
 - `gsl_download_script` now replaces an existing file instead of writing into
   it, so the file's mode isn't kept. On Windows, the download fails if another
   program keeps the file open.
+- A character now logs in to a server again 5 seconds after its last
+  connection there closed, at the earliest. In the extension, reconnecting
+  right after a disconnect can take that much longer, and the game terminal
+  says so after a lost connection. In the MCP daemon, waiting requests go to
+  another character that is free, and the wait doesn't count against a
+  request's time limit.
 
 ## [1.21.6] - 2026-10-18
 

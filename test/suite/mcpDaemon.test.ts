@@ -291,7 +291,7 @@ suite("MCP daemon process isolation", function () {
                 [
                     ["start", "task"],
                     ["start", "login"],
-                    ["disconnect", "shutting down"],
+                    ["disconnect", "shutting down during /agent"],
                 ],
             );
         } finally {

@@ -19,14 +19,14 @@ import {
 const DEV_CREDS: LoginCredentials = {
     account: "testaccount",
     instance: "GS4D",
-    character: "TestChar",
+    character: "OrchestratorTest",
     password: "testpass",
 };
 
 const PRIME_CREDS: LoginCredentials = {
     account: "testaccount",
     instance: "GS3",
-    character: "TestChar",
+    character: "OrchestratorTest",
     password: "testpass",
 };
 

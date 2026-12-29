@@ -9,7 +9,8 @@ import {
     isInstanceConnected,
     withClientForInstance,
 } from "./editorClient";
-import { ServerNotAnsweringError } from "./loginPause";
+import { isPaused, ServerNotAnsweringError } from "./loginPause";
+import { reloginWait } from "./loginWait";
 import { listProblems, textProblems } from "./scriptText";
 import { throwOnControlCharacters } from "./strings";
 
@@ -143,10 +144,20 @@ export class AgentToolOrchestrator {
             new Promise<LoginCredentials>((resolve) =>
                 pool.waiting.push(resolve),
             );
-        const release = (creds: LoginCredentials) => {
+        const handOver = (creds: LoginCredentials) => {
             const next = pool.waiting.shift();
             if (next) next(creds);
             else pool.available.push(creds);
+        };
+        // A character that can't log in again yet takes no call until it can,
+        // so another one that is free sooner gets it. In a pause there is
+        // nothing to wait for: its calls fail at once.
+        const waitOf = (creds: LoginCredentials) =>
+            isPaused(creds) ? undefined : reloginWait(creds);
+        const release = (creds: LoginCredentials) => {
+            const wait = waitOf(creds);
+            if (wait) void wait.then(() => handOver(creds));
+            else handOver(creds);
         };
         const workerKey = (creds: LoginCredentials) =>
             JSON.stringify(
@@ -156,6 +167,11 @@ export class AgentToolOrchestrator {
             );
         const isConnected = (creds: LoginCredentials) =>
             this.isConnected(workerKey(creds));
+        // A free character can have lost its connection since its last call.
+        for (const idle of pool.available.splice(0)) {
+            if (waitOf(idle)) release(idle);
+            else pool.available.push(idle);
+        }
         let creds = pool.available.shift() ?? (await nextFree());
         for (;;) {
             const worker = creds;

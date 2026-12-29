@@ -132,9 +132,11 @@ suite("Login pause", () => {
     for (const kind of ["down", "silent"] as const) {
         test(`the third login in a row at a ${kind} server starts the pause`, async () => {
             servers[dev] = kind;
-            // The task's 30 seconds cut off the second try.
+            // A silent server leaves it to us to close the connection, so the
+            // second try waits 5 seconds. It is cut off by the task's limit.
+            const wait = kind === "silent" ? 5 : 0;
             const first = call("A");
-            await pass(31_000);
+            await pass(31_000 + wait * 1_000);
             assert.match(first.text!, /task timed out after 30000ms/);
             const second = call("B");
             await pass(15_000);
@@ -145,7 +147,7 @@ suite("Login pause", () => {
                 second.text,
                 `The ${dev} game server isn't answering: logins have timed out since ` +
                     `${localTime(15, { month: "short", day: "numeric" })}. ` +
-                    `The next login is possible at ${localTime(46 + 60)}.`,
+                    `The next login is possible at ${localTime(46 + wait + 60)}.`,
             );
             assert.strictEqual(logins.length, 3);
         });
@@ -315,7 +317,7 @@ suite("Login pause", () => {
                 }),
             );
         }
-        await pass(1_000);
+        await pass(6_000);
         assert.strictEqual(logins.length, 6);
         clients.forEach((client) => client.destroy());
         await pass(16_000);

@@ -50,6 +50,9 @@ suite("Game terminal lifecycle", () => {
             pty.handleInput!("\r");
             assert.deepStrictEqual(sent, ["look"]);
 
+            client.emit("loginWait");
+            assert.match(output, /Connection lost\. Logging in again/);
+
             client.destroy();
             assert.strictEqual(terminal.isConnected, false);
             assert.match(output, /Disconnected/);

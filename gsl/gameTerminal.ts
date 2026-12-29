@@ -271,6 +271,7 @@ export class GameTerminal {
             client.off("quit", handleClientQuit);
             client.off("text", handleClientText);
             client.off("echo", handleClientEcho);
+            client.off("loginWait", handleClientLoginWait);
             closeEvent.dispose();
             this.gameClient = undefined;
             this.unbindCurrentClient = undefined;
@@ -284,6 +285,12 @@ export class GameTerminal {
 
         const handleClientHello = () => {
             this.write("[Game server connected.]\r\n");
+        };
+
+        const handleClientLoginWait = () => {
+            this.write(
+                "[Connection lost. Logging in again in about 5 seconds...]\r\n",
+            );
         };
 
         const handleClientQuit = () => {
@@ -326,6 +333,7 @@ export class GameTerminal {
         client.on("quit", handleClientQuit);
         client.on("text", handleClientText);
         client.on("echo", handleClientEcho);
+        client.on("loginWait", handleClientLoginWait);
 
         this.gameClient = client;
         this.unbindCurrentClient = unbindClient;

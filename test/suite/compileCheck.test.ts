@@ -114,7 +114,7 @@ suite("Compile check against the editor", function () {
                 getCredentials: async () => ({
                     account: "test",
                     instance: "GS4D",
-                    character: "TestChar",
+                    character: "CompileTest",
                     password: "testpass",
                 }),
                 getCurrentAuthor: () => undefined,

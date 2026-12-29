@@ -75,8 +75,10 @@ export class CommandTimeoutDiagnostics {
             truncated: this.truncated,
             responseTail: this.lines.join("\n"),
         });
-        return new Error(
+        const error = new Error(
             `Command timed out: ${JSON.stringify(this.redact(command).slice(0, 512))}\nDiagnostics: ${details}`,
         );
+        if (seenStart) error.name = "ReplyWithoutEndError";
+        return error;
     }
 }
