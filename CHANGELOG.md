@@ -26,6 +26,11 @@ All notable changes to the GSL Editor extension will be documented in this file.
 - Uploading a script (Ctrl+U) now asks first when its git repository (GS or
   DR in the remote's name) is for a different game than the Dev instance you
   are logged in to. Enter does not upload.
+- The MCP daemon can log what it does on its game connections. Set
+  `GSL_MCP_CALL_LOG_DIR` to a folder, and it writes a line there when it
+  starts and ends each task and login, and when a connection closes, with
+  the character and the reason. It never logs script text or login keys.
+  The README section "MCP Server (External AI Agents)" has the details.
 
 ### Changed
 

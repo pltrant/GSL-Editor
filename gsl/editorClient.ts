@@ -7,6 +7,7 @@ import {
 import { CommandTimeoutDiagnostics } from "./commandTimeoutDiagnostics";
 import { executeRolloutCommand, probeSession, RolloutItem } from "./rollout";
 
+import { logCallStart, logDisconnect } from "./callLog";
 import { BaseGameClient, GameClientOptions } from "./gameClients";
 import { EAccessClient } from "./eaccessClient";
 
@@ -352,6 +353,7 @@ class TaskQueueProcessor {
         const taskExecution = this.createTaskExecution();
 
         this.isProcessingTask = true;
+        const logEnd = logCallStart("task", initOptions.login);
         try {
             const result = await this.runTaskWithTimeout(
                 async () => {
@@ -365,14 +367,15 @@ class TaskQueueProcessor {
                 () => taskExecution.abortController.abort(),
             );
             if (!this.isTaskLeaseActive(taskExecution.leaseId)) {
-                reject(new StaleEditorClientTaskError());
-                return;
+                throw new StaleEditorClientTaskError();
             }
+            logEnd();
             resolve(result);
         } catch (e: unknown) {
             const error = e instanceof Error ? e : new Error(String(e));
+            logEnd(error);
             if (shouldResetClient(error)) {
-                void this.resetClients();
+                void this.resetClients("a task failed");
             }
             reject(error);
         } finally {
@@ -428,7 +431,9 @@ class TaskQueueProcessor {
         } catch {
             // No answer: the session is dead. Log it out so the next task
             // signs in again instead of writing to a dead socket.
-            if (this.client === client) void this.disposeClient(client);
+            if (this.client === client) {
+                void this.disposeClient(client, "a keepalive failed");
+            }
         } finally {
             this.isProcessingTask = false;
             if (this.taskQueue.length > 0) this.scheduleTick(0);
@@ -487,16 +492,16 @@ class TaskQueueProcessor {
         }
     }
 
-    private disposeClient(client: EditorClient): Promise<void> {
+    private disposeClient(client: EditorClient, reason: string): Promise<void> {
         // Clear refs first so the invalidation handlers see a deliberate close.
         this.clearClientRefs(client);
-        return client.destroy();
+        return client.destroy(reason);
     }
 
     /** Logs out for good: later tasks fail instead of logging in again. */
     close(): Promise<void> {
         this.closed = true;
-        return this.resetClients();
+        return this.resetClients("shutting down");
     }
 
     private throwIfClosed(): void {
@@ -506,20 +511,20 @@ class TaskQueueProcessor {
     }
 
     /** Logs out the cached sessions; resolves once their sockets close. */
-    private async resetClients(): Promise<void> {
+    private async resetClients(reason: string): Promise<void> {
         const closing: Promise<void>[] = [];
         if (this.pendingClient && this.pendingClient !== this.client) {
-            closing.push(this.disposeClient(this.pendingClient));
+            closing.push(this.disposeClient(this.pendingClient, reason));
         }
         if (this.client) {
-            closing.push(this.disposeClient(this.client));
+            closing.push(this.disposeClient(this.client, reason));
         }
         await Promise.all(closing);
     }
 
     private pruneDisconnectedClient(): void {
         if (this.client && !this.client.hasServerConnection()) {
-            void this.resetClients();
+            void this.resetClients("the connection was lost");
         }
     }
 
@@ -610,20 +615,24 @@ class TaskQueueProcessor {
             options.console.log(
                 "[editorClient] Login changed, reconnecting with the new login",
             );
-            void this.disposeClient(this.client);
+            void this.disposeClient(this.client, "the login changed");
         }
 
         const { login, onCreate } = options;
-        const attemptLogin = async () => {
+        const attemptLogin = async (detail?: string) => {
             const client = this.createEditorClient(options);
             this.pendingClient = client;
             this.attachClientInvalidationHandlers(client);
             try {
-                await client.login(login, taskExecution.abortController.signal);
+                await client.login(
+                    login,
+                    taskExecution.abortController.signal,
+                    detail,
+                );
                 // A login that finishes after shutdown started is logged out.
                 this.assertTaskActive(taskExecution);
             } catch (e) {
-                void this.disposeClient(client);
+                void this.disposeClient(client, "the login failed");
                 throw e;
             }
             return client;
@@ -652,7 +661,7 @@ class TaskQueueProcessor {
             this.assertTaskActive(taskExecution);
             await delay(500, taskExecution.abortController.signal);
             this.assertTaskActive(taskExecution);
-            createdClient = await attemptLogin();
+            createdClient = await attemptLogin("second try");
         }
         this.clearClientRefs(createdClient);
         this.client = createdClient;
@@ -772,9 +781,20 @@ class EditorClient extends BaseGameClient {
         );
     }
 
-    destroy(): Promise<void> {
+    destroy(reason = "closed by the editor"): Promise<void> {
+        if (this.server && !this.destroyed) {
+            logDisconnect(this.loginDetails, reason);
+        }
         this.destroyed = true;
         return super.destroy();
+    }
+
+    protected serverClosed(): void {
+        // destroy() has already logged a deliberate close.
+        if (!this.destroyed) {
+            logDisconnect(this.loginDetails, "closed by the server");
+        }
+        super.serverClosed();
     }
 
     /**
@@ -980,6 +1000,7 @@ class EditorClient extends BaseGameClient {
     }
 
     protected serverError(error: any): void {
+        if (!this.destroyed) logDisconnect(this.loginDetails, error);
         // A destroyed client's reconnect would log in a session nobody owns.
         if (this.autoReconnectSuspended || this.destroyed) {
             super.serverError(error);
@@ -995,7 +1016,7 @@ class EditorClient extends BaseGameClient {
         ) {
             this.lastAutoReconnectAt = now;
             this.cleanupServer();
-            this.reconnect()
+            this.reconnect(undefined, "after a reset")
                 .then(() => {
                     if (this.retryCommand.length > 0) {
                         this.send(this.retryCommand);
@@ -1423,7 +1444,18 @@ class EditorClient extends BaseGameClient {
         });
     }
 
-    async reconnect(abortSignal?: AbortSignal) {
+    async reconnect(abortSignal?: AbortSignal, detail?: string): Promise<void> {
+        const logEnd = logCallStart("login", this.loginDetails, detail);
+        try {
+            await this.startSession(abortSignal);
+        } catch (e) {
+            logEnd(e instanceof Error ? e : new Error(String(e)));
+            throw e;
+        }
+        logEnd();
+    }
+
+    private async startSession(abortSignal?: AbortSignal): Promise<void> {
         throwIfAborted(abortSignal, "Editor client login cancelled.");
         const error: any = (e: Error) => {
             error.caught = e;
@@ -1483,9 +1515,13 @@ class EditorClient extends BaseGameClient {
         return await this.isInteractive(abortSignal);
     }
 
-    async login(loginDetails: any, abortSignal?: AbortSignal) {
+    async login(
+        loginDetails: any,
+        abortSignal?: AbortSignal,
+        detail?: string,
+    ): Promise<void> {
         this.loginDetails = loginDetails;
-        return await this.reconnect(abortSignal);
+        return await this.reconnect(abortSignal, detail);
     }
 
     /**

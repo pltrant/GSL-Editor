@@ -122,7 +122,9 @@ Add the server to your MCP client config. Examples:
 External agents share a detached daemon. Closing or terminating one agent does
 not disconnect the others. The daemon exits 30 seconds after its last client
 closes. Startup errors and optional `GSL_MCP_DEBUG=1` diagnostics are written to
-`~/.gsl/mcp-daemon.log`.
+`~/.gsl/mcp-daemon.log`. Set `GSL_MCP_CALL_LOG_DIR` to a folder to log when the
+daemon starts and ends each task and login, and when a connection closes. It never
+logs commands, scripts or login keys.
 
 To allow parallel requests on an instance, add character lists to your existing
 login config file, for example:
