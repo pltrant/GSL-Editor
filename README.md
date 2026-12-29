@@ -123,8 +123,8 @@ External agents share a detached daemon. Closing or terminating one agent does
 not disconnect the others. The daemon exits 30 seconds after its last client
 closes. Startup errors and optional `GSL_MCP_DEBUG=1` diagnostics are written to
 `~/.gsl/mcp-daemon.log`. Set `GSL_MCP_CALL_LOG_DIR` to a folder to log when the
-daemon starts and ends each task and login, and when a connection closes. It never
-logs commands, scripts or login keys.
+daemon starts and ends each task, login and login pause, and when a connection
+closes. It never logs commands, scripts or login keys.
 
 To allow parallel requests on an instance, add character lists to your existing
 login config file, for example:
@@ -149,6 +149,13 @@ Additional requests wait for the next available worker. Failed operations
 release their worker, and the existing connection recovery handles reconnects.
 Upload-and-compile requests use the same worker pool and can run concurrently
 on separate characters.
+
+If a game server leaves three logins in a row without an answer, the daemon
+pauses logins to that server. It then tries one login a minute, when a request
+needs one, until the server answers. Requests in between fail at once with an
+error that says when the next login is possible. Connected characters and other
+servers are not affected. The VS Code extension does the same for its own logins.
+Each process counts for itself.
 
 After updating the installed MCP bundle or changing worker configuration,
 disconnect all MCP clients, allow the daemon to exit, then reconnect. Clients

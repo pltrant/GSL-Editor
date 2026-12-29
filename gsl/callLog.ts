@@ -4,8 +4,8 @@ import * as path from "path";
 
 /**
  * Optional log of what the MCP daemon does on its game connections: tasks,
- * logins and closed connections. One JSON object per line, in one file per
- * UTC day. The program that starts the daemon reads it.
+ * logins, login pauses and closed connections. One JSON object per line, in
+ * one file per UTC day. The program that starts the daemon reads it.
  */
 let logDirectory: string | undefined;
 let warned = false;
@@ -16,7 +16,7 @@ export function setCallLogDirectory(directory: string | undefined): void {
 }
 
 /** All that is ever logged of a login, which has the password too. */
-type Login = { instance: string; character: string };
+export type Login = { instance: string; character: string };
 
 /**
  * Never throws. Synchronous, so that a crash cannot lose the last line, and
@@ -39,7 +39,7 @@ function write(line: object): void {
 }
 
 const rx_known_failure =
-    /timed out(?: after \d+ms)?|cancelled|shutting down|was destroyed|no answer within \d+ms|not connected|disconnected|connection closed|due to (?:NORECORD|PASSWORD)|character '\w+' not found|\bE(?:CONN[A-Z]+|PIPE|TIMEDOUT|HOSTUNREACH|NETUNREACH|NOTFOUND|AI_AGAIN)\b/i;
+    /isn't answering|timed out(?: after \d+ms)?|cancelled|shutting down|was destroyed|no answer within \d+ms|not connected|disconnected|connection closed|due to (?:NORECORD|PASSWORD)|character '\w+' not found|\bE(?:CONN[A-Z]+|PIPE|TIMEDOUT|HOSTUNREACH|NETUNREACH|NOTFOUND|AI_AGAIN)\b/i;
 
 /** Only words from the list: an error can quote a script or a login key. */
 export function describeFailure(error: Error): string {
@@ -50,11 +50,11 @@ export function describeFailure(error: Error): string {
 }
 
 /**
- * Logs the start of a task or a login.
+ * Logs the start of a task, a login or a login pause.
  * @returns a function that logs its end, with the error if it failed
  */
 export function logCallStart(
-    action: "task" | "login",
+    action: "task" | "login" | "login pause",
     login: Login,
     detail?: string,
 ): (error?: Error) => void {

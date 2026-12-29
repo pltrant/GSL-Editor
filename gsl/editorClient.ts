@@ -10,6 +10,12 @@ import { executeRolloutCommand, probeSession, RolloutItem } from "./rollout";
 import { logCallStart, logDisconnect } from "./callLog";
 import { BaseGameClient, GameClientOptions } from "./gameClients";
 import { EAccessClient } from "./eaccessClient";
+import {
+    loginAnswered,
+    loginUnanswered,
+    takeLogin,
+    throwIfPaused,
+} from "./loginPause";
 
 /** Output of `/ms` or `/mv`; captured by `modifyScript()` */
 export interface ScriptProperties {
@@ -239,6 +245,7 @@ const NON_RESETTABLE_ERROR_NAMES = new Set([
     // Definitive server failures can keep the connection; unknown outcomes reset.
     "RolloutCommandError",
     "CommandScriptError",
+    "ServerNotAnsweringError",
 ]);
 
 function getErrorCode(error: Error): string | undefined {
@@ -522,6 +529,11 @@ class TaskQueueProcessor {
         await Promise.all(closing);
     }
 
+    /** True if the next task needs no login */
+    isConnected(): boolean {
+        return this.client?.hasServerConnection() ?? false;
+    }
+
     private pruneDisconnectedClient(): void {
         if (this.client && !this.client.hasServerConnection()) {
             void this.resetClients("the connection was lost");
@@ -619,6 +631,8 @@ class TaskQueueProcessor {
         }
 
         const { login, onCreate } = options;
+        // Before the backoff, so that a call in a pause fails at once.
+        throwIfPaused(login);
         const attemptLogin = async (detail?: string) => {
             const client = this.createEditorClient(options);
             this.pendingClient = client;
@@ -695,6 +709,10 @@ export const withClientForInstance = async <T>(
     }
     return processor.enqueueTask(initOptions, task);
 };
+
+/** True if `withClientForInstance` has an open session for this key. */
+export const isInstanceConnected = (instanceKey: string): boolean =>
+    processorRegistry.get(instanceKey)?.isConnected() ?? false;
 
 /** A login that names what EAccess must report before the game is connected */
 export type GatedLogin = InitOptions["login"] &
@@ -1445,6 +1463,9 @@ class EditorClient extends BaseGameClient {
     }
 
     async reconnect(abortSignal?: AbortSignal, detail?: string): Promise<void> {
+        // Before the login is taken, which in a pause is this minute's.
+        throwIfAborted(abortSignal, "Editor client login cancelled.");
+        takeLogin(this.loginDetails);
         const logEnd = logCallStart("login", this.loginDetails, detail);
         try {
             await this.startSession(abortSignal);
@@ -1512,7 +1533,18 @@ class EditorClient extends BaseGameClient {
         }
         this.interactive = false;
         this.connect(sal);
-        return await this.isInteractive(abortSignal);
+        try {
+            await this.isInteractive(abortSignal);
+        } catch (e) {
+            // Only the game prompt is an answer: a server that is down can
+            // still send "Please wait" and close the connection. A client that
+            // was destroyed during its login no longer hears an answer.
+            const deliberate =
+                this.destroyed && e instanceof EditorClientLoginTimeoutError;
+            if (!deliberate) loginUnanswered(this.loginDetails);
+            throw e;
+        }
+        loginAnswered(this.loginDetails);
     }
 
     async login(

@@ -11,8 +11,8 @@
  *   GSL_LOGIN_CONFIG_FILE  – Absolute path to JSON config file (created by GSL: User Setup)
  *   GSL_PASSWORD           – Play.net password (REQUIRED, never stored in file)
  *   GSL_DOWNLOAD_PATH      – Absolute path for script files (defaults to OS tmpdir)
- *   GSL_MCP_CALL_LOG_DIR   – Folder where the daemon logs its tasks, logins and closed
- *                            connections (optional; read when the daemon starts)
+ *   GSL_MCP_CALL_LOG_DIR   – Folder where the daemon logs its tasks, logins, login pauses
+ *                            and closed connections (optional; read when the daemon starts)
  *
  * The login config file contains account, instance, character, and author
  * values. See the extension README for the expected shape.

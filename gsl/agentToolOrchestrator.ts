@@ -6,8 +6,10 @@ import {
     EditorClientInterface,
     InitOptions,
     ScriptCompileResults,
+    isInstanceConnected,
     withClientForInstance,
 } from "./editorClient";
+import { ServerNotAnsweringError } from "./loginPause";
 import { listProblems, textProblems } from "./scriptText";
 import { throwOnControlCharacters } from "./strings";
 
@@ -67,6 +69,7 @@ export class AgentToolOrchestrator {
     constructor(
         private deps: AgentToolOrchestratorDeps,
         private runWithClient: typeof withClientForInstance = withClientForInstance,
+        private isConnected: typeof isInstanceConnected = isInstanceConnected,
     ) {}
 
     get downloadLocation(): string {
@@ -136,26 +139,50 @@ export class AgentToolOrchestrator {
         }
         // Reserve a free character for the entire operation. Pending requests
         // go to the next worker to finish, rather than queueing behind a busy one.
-        const creds =
-            pool.available.shift() ??
-            (await new Promise<LoginCredentials>((resolve) =>
+        const nextFree = () =>
+            new Promise<LoginCredentials>((resolve) =>
                 pool.waiting.push(resolve),
-            ));
-        const workerKey = JSON.stringify(
-            ["mcp", creds.account, creds.instance, creds.character].map(
-                (part) => part.trim().toLowerCase(),
-            ),
-        );
-        try {
-            return await this.runWithClient(
-                workerKey,
-                this.initOptionsFor(instance, creds),
-                (client) => task(client, creds),
             );
-        } finally {
+        const release = (creds: LoginCredentials) => {
             const next = pool.waiting.shift();
             if (next) next(creds);
             else pool.available.push(creds);
+        };
+        const workerKey = (creds: LoginCredentials) =>
+            JSON.stringify(
+                ["mcp", creds.account, creds.instance, creds.character].map(
+                    (part) => part.trim().toLowerCase(),
+                ),
+            );
+        const isConnected = (creds: LoginCredentials) =>
+            this.isConnected(workerKey(creds));
+        let creds = pool.available.shift() ?? (await nextFree());
+        for (;;) {
+            const worker = creds;
+            try {
+                const result = await this.runWithClient(
+                    workerKey(worker),
+                    this.initOptionsFor(instance, worker),
+                    (client) => task(client, worker),
+                );
+                release(worker);
+                return result;
+            } catch (e) {
+                if (
+                    !(e instanceof ServerNotAnsweringError) ||
+                    ![...unique.values()].some(isConnected)
+                ) {
+                    release(worker);
+                    throw e;
+                }
+            }
+            // This character can't log in now, but another one is still
+            // connected and takes the call. A waiting call gains nothing from
+            // this one, so it isn't handed on.
+            pool.available.push(worker);
+            const idle = pool.available.findIndex(isConnected);
+            creds =
+                idle < 0 ? await nextFree() : pool.available.splice(idle, 1)[0];
         }
     }
 

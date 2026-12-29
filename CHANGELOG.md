@@ -55,6 +55,11 @@ All notable changes to the GSL Editor extension will be documented in this file.
   commands. The error gives the line numbers.
 - `gsl_download_script` no longer reads git settings for a new file's line
   endings. It uses the OS default until the file exists.
+- After three logins in a row that a game server leaves without an answer,
+  logins to that server are paused. One login a minute is tried until the
+  server answers, and requests in between fail at once with an error that
+  says when the next login is possible. The MCP daemon and the extension
+  both do this, each counting its own logins.
 - `gsl_download_script` now replaces an existing file instead of writing into
   it, so the file's mode isn't kept. On Windows, the download fails if another
   program keeps the file open.
