@@ -49,8 +49,9 @@
     "overrides": {
         "@hono/node-server": "^2.0.5",
         "brace-expansion": "^5.0.8",
+        "glob": "$glob",
         "js-yaml": "^4.3.3",
-        "minimatch": "^10.0.1",
+        "minimatch": "^11.0.26",
         "serialize-javascript": "^7.0.5",
         "diff": "^8.0.3"
     },
