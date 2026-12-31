@@ -613,8 +613,15 @@ export async function uploadSession({
                     const file = files[i];
                     // Read again for each script: the earlier uploads' time
                     // would otherwise be a gap a freeze could land in.
-                    const frozen = (await fetchFrozenResources(client))
-                        .script?.[file.script];
+                    const { script: frozenScripts } =
+                        await fetchFrozenResources(client, (message) =>
+                            audit.record({
+                                event: "freeze_list",
+                                script: file.script,
+                                message,
+                            }),
+                        );
+                    const frozen = frozenScripts?.[file.script];
                     if (frozen) {
                         refused(
                             i,

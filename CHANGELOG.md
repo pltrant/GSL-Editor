@@ -37,6 +37,10 @@ All notable changes to the GSL Editor extension will be documented in this file.
 - A rollout of a frozen script in GemStone, or by a character without
   scripting access, now stops at once with the game's line. It used to wait
   20 seconds and report the outcome as unknown.
+- A game message that arrives inside the `/freeze list csv` output no longer
+  makes the read fail. The line is skipped and logged, and the list is read
+  once more if its rows do not match the count in its closing line. The read
+  fails if they don't match the second time either.
 - The MCP server's login-config parse error no longer quotes the JSON
   parser's text, which could echo the account, and its missing
   `GSL_PASSWORD` error no longer names the MCP server.

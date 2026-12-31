@@ -296,7 +296,10 @@ Directly before each script is sent, the upload reads `/freeze list csv` on
 the same login and refuses the script if Dev lists it as frozen or locked,
 so a freeze that lands after a separate `frozen` run still stops the upload.
 A `/freeze` read that fails refuses the script too, since the answer is
-unknown. The run stops there as it does for any refusal.
+unknown. The run stops there as it does for any refusal. A game message that
+lands inside the list is skipped; if the rows left do not match the count in
+the list's closing line, the list is read once more before the read fails.
+Skipped lines and mismatches go to the audit log, or to stderr for `frozen`.
 
 `--expect` is the stale check: the upload re-reads the metadata just before
 it sends and refuses the script if Dev no longer shows that epoch. It must
