@@ -176,8 +176,13 @@ This avoids leaving stale wrappers behind after incremental refactors.
 - When asked to update the changelog, follow the existing style and
   structure in `CHANGELOG.md`.
 - Keep entries consistent with existing headings and tone.
-- Mark internal-only changes clearly when they do not affect extension
-  consumers.
+- Write for people who use the extension. Use one sentence per change,
+  two at most, saying what they will see or need to do. Put details in
+  the README.
+- Leave out changes users won't notice, or sum them up in a line or two
+  under "Internal".
+- Before a release, check the section against
+  `git log <last release commit>..HEAD`.
 
 ## Generated Sections in package.json
 
