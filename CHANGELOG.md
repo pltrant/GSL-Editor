@@ -2,82 +2,57 @@
 
 All notable changes to the GSL Editor extension will be documented in this file.
 
-## [Unreleased]
+## [1.21.7] - 2027-01-01
 
 ### Added
 
-- A standalone Dev upload tool, built to `gsl/devUpload/devUpload.bundle.js`
-  by `npm run compile`. It uploads `S<number>.gsl` files to `GS4D` and
-  compiles them on one login, reads scripts' Dev metadata, lists frozen
-  scripts and reports its interface version, printing one JSON line per
-  run. Directly before each script is sent it reads `/freeze list csv` on
-  the same login and refuses a frozen or locked script with nothing
-  written. The `interactive` command is for a person at a terminal: it
-  lists each script's Dev metadata with warnings and uploads after one
-  typed confirmation. See the README section "Dev Upload Tool". It is not
-  an MCP tool and the extension does not use it.
-- A standalone roll sessions tool, built to
-  `gsl/rollSessions/rollSessions.bundle.js` by `npm run compile`. It logs in
-  once on each server it is given and then reads, deploys and rolls in
-  scripts, one command per line on stdin and one JSON line per answer. It
-  is for a trusted automation that rolls scripts between servers. See the
-  README section "Roll Sessions Tool". It is not an MCP tool and the
-  extension does not use it.
-- Uploading a script (Ctrl+U) now asks first when its git repository (GS or
-  DR in the remote's name) is for a different game than the Dev instance you
-  are logged in to. Enter does not upload.
-- The MCP daemon can log what it does on its game connections. Set
-  `GSL_MCP_CALL_LOG_DIR` to a folder, and it writes a line there when it
-  starts and ends each task and login, and when a connection closes, with
-  the character and the reason. It never logs script text or login keys.
-  The README section "MCP Server (External AI Agents)" has the details.
+- Uploading a script (Ctrl+U) now warns you if the script seems to belong to
+  the other game, such as a DragonRealms script while you are logged in to
+  GemStone. It goes by the name of the script's git remote.
+- The MCP server can now log its logins, tasks, and closed connections. Set
+  `GSL_MCP_CALL_LOG_DIR` to a folder to turn this on.
 
 ### Changed
 
-- A rollout of a frozen script in GemStone, or by a character without
-  scripting access, now stops at once with the game's line. It used to wait
-  20 seconds and report the outcome as unknown.
-- A game message that arrives inside the `/freeze list csv` output no longer
-  makes the read fail. The line is skipped and logged, and the list is read
-  once more if its rows do not match the count in its closing line. The read
-  fails if they don't match the second time either.
-- The MCP server's login-config parse error no longer quotes the JSON
-  parser's text, which could echo the account, and its missing
-  `GSL_PASSWORD` error no longer names the MCP server.
-- Debug logging no longer writes login keys. The MCP daemon's log (with
-  `GSL_MCP_DEBUG=1`) and the extension's "GSL Editor (debug)" output now
-  show a game connection by its host and port, without its key. The
-  extension's output also shows play.net replies, with their keys hidden.
-  Keys in older logs stay there until you clear those logs.
-- `gsl_compile_check` and `gsl_download_script` now refuse a path with a
-  symlink anywhere in it, or one that is not a regular file. Use the real
-  path instead. If your download location is reached through a symlink, point
-  it at the real directory. On macOS and Linux, root-owned system symlinks,
-  such as `/tmp` on macOS, are still allowed unless the server runs as root.
-  On Windows, every symlink or junction in the path is refused. On Linux, a
-  read is also refused if its folder is swapped for a symlink while the file
-  is opened.
-- `gsl_compile_check` now refuses text that the script editor would not take
-  as sent: a blank line, a line that starts with `~`, a line over 118
-  characters, a character that isn't printable ASCII or a tab, or more
-  than 39,998 lines. The editor took the lines after a blank one as
-  commands. The error gives the line numbers.
-- `gsl_download_script` no longer reads git settings for a new file's line
-  endings. It uses the OS default until the file exists.
-- After three logins in a row that a game server leaves without an answer,
-  logins to that server are paused. One login a minute is tried until the
-  server answers, and requests in between fail at once with an error that
-  says when the next login is possible. The MCP daemon and the extension
-  both do this, each counting its own logins.
-- `gsl_download_script` now replaces an existing file instead of writing into
-  it, so the file's mode isn't kept. On Windows, the download fails if another
-  program keeps the file open.
-- A character now logs in to a server again 5 seconds after its last
-  connection there closed, at the earliest. In the extension, reconnecting
-  right after a disconnect can take that much longer, and the game terminal
-  says so after a lost connection. In the MCP daemon, waiting requests go to
-  another character that is free, and the wait doesn't count against a
-  request's time limit.
+- Idle game connections are now kept open by sending `time` every 3 minutes.
+- A character now waits 5 seconds after a connection closes before logging in
+  to that server again, and up to 8 seconds if the connection keeps dropping.
+- After three logins in a row get no answer from a server, the extension and
+  the MCP server now try it only once a minute until it answers.
+- `gsl_compile_check` now refuses text that the game's script editor can't
+  take, and lists the line numbers. This covers blank lines, lines that start
+  with `~`, lines over 118 characters, scripts over 39,998 lines, and
+  characters other than printable ASCII and tabs.
+- `gsl_compile_check` and `gsl_download_script` now refuse paths that contain
+  a symlink. If your download location goes through one, set it to the real
+  folder instead.
+- `gsl_download_script` now gives new files the OS default line endings
+  instead of reading git settings. On Windows, it fails if the file is
+  read-only or open in another program.
+
+### Fixed
+
+- `GSL: Deploy and Rollin Scripts` now stops right away if a GemStone script
+  is frozen or your character lacks scripting access, instead of waiting 20
+  seconds and reporting an unknown result.
+- Frozen script checks no longer fail when a game message arrives in the
+  middle of the list.
+- A lost connection no longer crashes the MCP server.
+- The MCP server now logs its characters out when it shuts down.
+- Fixed old game connections reconnecting and kicking the new one.
+- Debug logs no longer contain login keys. Older logs still do until you clear
+  them.
+- `GSL: Install AGENTS.md and Skills` no longer shows an error on Windows after
+  a successful install.
+
+### Internal
+
+- Added command-line tools, built from this repository, that upload scripts to
+  the GemStone Dev server and roll scripts between servers. See "Dev Upload
+  Tool" and "Roll Sessions Tool" in the README.
+- Added scripts for uploading and thawing Dev scripts when VS Code isn't
+  working. See `tools/emergency/README.md`.
+- Updated the MCP SDK, glob, minimatch, Hono, and other dependencies.
 
 ## [1.21.6] - 2026-10-18
 
