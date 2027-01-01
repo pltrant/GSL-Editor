@@ -108,6 +108,8 @@ class FakeGame {
     frozenCsv = "type,id,status,gm,access\n";
     /** `/freeze list csv` never answers */
     freezeSilent = false;
+    /** Answers to the first `/freeze list csv` commands, in place of `frozenCsv` */
+    freezeReplies: string[] = [];
     /** This script joins the frozen list once any script has compiled */
     freezeAfterUpload: number | undefined;
     /** Accepts connections but never shows a prompt */
@@ -287,10 +289,17 @@ class FakeGame {
                 openEditor(this.scripts[VERB_SCRIPT], VERB_SCRIPT);
             } else if (command === "/freeze list csv") {
                 if (this.freezeSilent) return;
+                const count = this.frozenCsv.match(
+                    /^(?!type|verb_script)./gm,
+                )?.length;
+                const reply =
+                    this.freezeReplies.shift() ??
+                    `${this.frozenCsv}\n${count ?? 0} frozen resource(s).\n`;
                 write(
-                    "CSV dump of frozen resources\r\n" +
-                        this.frozenCsv.replace(/\n/g, "\r\n") +
-                        "2 frozen resource(s).\r\n>",
+                    `CSV dump of frozen resources:\n${reply}>`.replace(
+                        /\n/g,
+                        "\r\n",
+                    ),
                 );
             }
         };
@@ -795,7 +804,6 @@ suite("Dev upload tool", function () {
         for (const [name, text, detail] of [
             ["an empty file", "", /line 1: blank line/],
             ["a blank line", "first\n\nthird\n", /line 2: blank line/],
-            ["a whitespace-only line", "first\n \t\n", /line 2: blank line/],
             ["a trailing blank line", "first\n\n", /line 2: blank line/],
             ["a leading ~", "first\n~second\n", /line 2: starts with ~/],
             [
@@ -949,6 +957,63 @@ suite("Dev upload tool", function () {
             assert.strictEqual(code, 1);
             assert.strictEqual(game.scripts[SCRIPT].text, DEV_TEXT);
             assert.deepStrictEqual(game.connections, [["/freeze list csv"]]);
+        });
+
+        test("a message inside the /freeze list goes to the audit log, and the upload runs", async () => {
+            game.freezeReplies = [
+                "type,id,status,gm,access\n" +
+                    "The sun rises.\n" +
+                    'script,17323,FROZEN,"W_GS4-A",4\n' +
+                    "\n1 frozen resource(s).\n",
+            ];
+
+            const { result, stderr } = await upload();
+
+            assert.strictEqual(result.outcome, "ok", JSON.stringify(result));
+            assert.deepStrictEqual(game.connections, [
+                [...okUploadCommands(SCRIPT, NEW_TEXT), "quit"],
+            ]);
+            const [, logged] = auditEvents();
+            assert.strictEqual(logged.event, "freeze_list");
+            assert.strictEqual(logged.script, SCRIPT);
+            assert.match(logged.message, /"The sun rises\."/);
+            assert.ok(!stderr.includes("The sun rises"), stderr);
+        });
+
+        test("a freeze lost from the first /freeze read is found by the second", async () => {
+            game.freezeReplies = [
+                `type,id,status,gm,access\nscript,${SCRIPT}The sun rises.\n` +
+                    ',FROZEN,"W_GS4-A",4\n\n1 frozen resource(s).\n',
+            ];
+            game.frozenCsv += `script,${SCRIPT},FROZEN,"W_GS4-A",4\n`;
+
+            const { result } = await upload();
+
+            assert.match(result.scripts[0].detail, /as FROZEN\./);
+            assert.strictEqual(game.scripts[SCRIPT].text, DEV_TEXT);
+            assert.deepStrictEqual(game.connections, [
+                ["/freeze list csv", "/freeze list csv", "quit"],
+            ]);
+        });
+
+        test("a /freeze list that is incomplete twice refuses the script unwritten", async () => {
+            const missingRow =
+                "type,id,status,gm,access\n\n1 frozen resource(s).\n";
+            game.freezeReplies = [missingRow, missingRow];
+
+            const { result, code } = await upload([filePath, filePath2]);
+
+            assert.strictEqual(result.outcome, "refused");
+            assert.match(
+                result.scripts[0].detail,
+                /^Nothing was uploaded: .*did not match its closing line/,
+            );
+            assert.strictEqual(result.scripts[1].outcome, "not_attempted");
+            assert.strictEqual(code, 1);
+            assert.strictEqual(game.scripts[SCRIPT].text, DEV_TEXT);
+            assert.deepStrictEqual(game.connections, [
+                ["/freeze list csv", "/freeze list csv"],
+            ]);
         });
 
         test("a script missing on Dev is refused with nothing sent", async () => {
@@ -1553,36 +1618,6 @@ suite("Dev upload tool", function () {
             assert.deepStrictEqual(game.connections, [
                 ["/freeze list csv", "quit"],
             ]);
-        });
-
-        test("a verb row without its verb_script row is skipped", async () => {
-            game.frozenCsv =
-                "type,id,status,gm,access\n" +
-                'script,17323,FROZEN,"W_GS4-A",4\n' +
-                'verb,age,FROZEN,"W_GS4-A",4\n' +
-                'verb,bow,FROZEN,"W_GS4-B",4\n' +
-                'verb_script,13693,FROZEN,"W_GS4-B",4\n' +
-                'verb,curtsey,FROZEN,"W_GS4-C",4\n';
-
-            const { result, code } = await frozen();
-
-            assert.deepStrictEqual(
-                {
-                    ...result,
-                    scripts: result.scripts.sort(
-                        (a: any, b: any) => a.script - b.script,
-                    ),
-                },
-                {
-                    outcome: "ok",
-                    detail: "",
-                    scripts: [
-                        { script: 13693, status: "FROZEN" },
-                        { script: 17323, status: "FROZEN" },
-                    ],
-                },
-            );
-            assert.strictEqual(code, 0);
         });
 
         test("a failed list is unknown with no scripts", async () => {

@@ -156,6 +156,54 @@ suite("Rollout", () => {
         }
     });
 
+    test("stops on a frozen script and on missing scripting access", async () => {
+        for (const [action, response] of [
+            ["deploy", "That script (29) is frozen and cannot be deployed."],
+            ["rollin", "That resource is frozen, and cannot be rolled in."],
+            [
+                "deploy",
+                "You do not have scripting access, and thus cannot deploy scripts, verbs, tables, or mysteries.",
+            ],
+            [
+                "rollin",
+                "You do not have scripting access, and thus cannot rollin scripts, verbs, tables, or mysteries.",
+            ],
+        ] as const) {
+            const client = new FakeClient();
+            const result = executeRolloutCommand(
+                client,
+                action,
+                { kind: "script", id: "29" },
+                undefined,
+                new AbortController().signal,
+            );
+            client.output(`GN>${response}\r\n>`);
+            await assert.rejects(result, {
+                name: "RolloutCommandError",
+                message: `/${action} script 29 confirm: ${response}`,
+            });
+            assert.strictEqual(client.listenerCount("text"), 0);
+        }
+    });
+
+    test("somebody's words about a frozen script stop nothing", async () => {
+        const client = new FakeClient();
+        const result = executeRolloutCommand(
+            client,
+            "deploy",
+            { kind: "script", id: "29" },
+            undefined,
+            new AbortController().signal,
+        );
+        client.output(
+            'Othergm says, "That script (29) is frozen and cannot be deployed."\r\n' +
+                'Othergm says, "You do not have scripting access, and thus cannot deploy scripts, verbs, tables, or mysteries."\r\n' +
+                "Got the command /deploy script 29.\r\n" +
+                "Deploy results: 0[]\r\n",
+        );
+        assert.strictEqual(await result, 29);
+    });
+
     test("cancellation before send dispatches nothing", async () => {
         const client = new FakeClient();
         const abort = new AbortController();

@@ -20,9 +20,9 @@ import {
     loadScriptFiles,
     makeScrub,
     openAuditLog,
-    scriptLines,
     uploadSession,
 } from "./devUpload";
+import { scriptLines } from "../scriptText";
 
 /** Agent harnesses by process name or path; best effort, like the env check */
 const AGENT_PROCESS_NAMES = ["claude", "codex", "claude-code"];

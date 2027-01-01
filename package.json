@@ -49,18 +49,20 @@
     "overrides": {
         "@hono/node-server": "^2.0.5",
         "brace-expansion": "^5.0.8",
+        "glob": "$glob",
         "js-yaml": "^4.3.3",
-        "minimatch": "^10.0.1",
+        "minimatch": "^11.0.26",
         "serialize-javascript": "^7.0.5",
         "diff": "^8.0.3"
     },
     "scripts": {
         "vscode:prepublish": "npm run compile && npm run bundle",
-        "compile": "tsc -b && tsc --project tsconfig.mcp.json && npm run bundle:mcp && npm run bundle:dev-upload && node scripts/syncToolsToPackageJson.js",
+        "compile": "tsc -b && tsc --project tsconfig.mcp.json && npm run bundle:mcp && npm run bundle:dev-upload && npm run bundle:roll-sessions && node scripts/syncToolsToPackageJson.js",
         "bundle": "npm run bundle:extension && npm run bundle:mcp",
         "bundle:extension": "esbuild extension.ts --bundle --outfile=extension.js --external:vscode --format=cjs --platform=node",
         "bundle:mcp": "esbuild gsl/mcp/mcpServer.ts --bundle --outfile=gsl/mcp/mcpServer.bundle.js --external:vscode --format=cjs --platform=node",
         "bundle:dev-upload": "esbuild gsl/devUpload/devUploadCli.ts --bundle --outfile=gsl/devUpload/devUpload.bundle.js --external:vscode --format=cjs --platform=node",
+        "bundle:roll-sessions": "esbuild gsl/rollSessions/rollSessionsCli.ts --bundle --outfile=gsl/rollSessions/rollSessions.bundle.js --external:vscode --format=cjs --platform=node",
         "watch": "tsc --watch",
         "test": "node test/runTests.js",
         "format": "prettier --write \"**/*.ts\""
@@ -182,7 +184,7 @@
                                     }
                                 }
                             ],
-                            "description": "GSL script number or array of script numbers to fetch."
+                            "description": "GSL script number or array of script numbers to fetch. Each number may be an integer or a numeric string (e.g. 24262 or \"24262\")."
                         },
                         "instance": {
                             "type": "string",
@@ -230,7 +232,7 @@
                                     }
                                 }
                             ],
-                            "description": "GSL script number or array of script numbers to diff."
+                            "description": "GSL script number or array of script numbers to diff. Each number may be an integer or a numeric string (e.g. 24262 or \"24262\")."
                         },
                         "baseInstance": {
                             "type": "string",
@@ -322,7 +324,7 @@
                         "roomId": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "The room ID to look up."
+                            "description": "The room ID to look up, as an integer or a numeric string."
                         },
                         "instance": {
                             "type": "string",
@@ -355,7 +357,7 @@
                     "properties": {
                         "existenceId": {
                             "type": "integer",
-                            "description": "The existence ID to look up. Negative IDs are permanent (PID'd) and stable across reloads."
+                            "description": "The existence ID to look up, as an integer or a numeric string. Negative IDs are permanent (PID'd) and stable across reloads."
                         },
                         "instance": {
                             "type": "string",
@@ -463,7 +465,7 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 999999,
-                            "description": "The script ID to look up."
+                            "description": "The script ID to look up, as an integer or a numeric string (e.g. 24262 or \"24262\")."
                         },
                         "instance": {
                             "type": "string",
@@ -531,7 +533,7 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 999999,
-                            "description": "The global table ID to look up."
+                            "description": "The global table ID to look up, as an integer or a numeric string."
                         },
                         "instance": {
                             "type": "string",

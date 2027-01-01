@@ -3,7 +3,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fetchScriptContent, normalizeText } from "../agentToolOrchestrator";
-import { MAX_LINE_LENGTH } from "../const";
 import {
     ClientTask,
     EditorClientInterface,
@@ -14,6 +13,7 @@ import {
 } from "../editorClient";
 import { fetchFrozenResources } from "../frozenResources";
 import { loadLoginConfig } from "../mcp/mcpConfig";
+import { listProblems, scriptLines, textProblems } from "../scriptText";
 import { readFileNoSymlink } from "../util/noSymlinkFile";
 
 /**
@@ -22,10 +22,6 @@ import { readFileNoSymlink } from "../util/noSymlinkFile";
  * own entry here.
  */
 export const DEV_INSTANCE = "GS4D";
-/** The server's editor stops taking text one line short of its limit */
-const MAX_SCRIPT_LINES = 39_998;
-/** A file can have a problem on every line; the caller doesn't need them all */
-const MAX_PROBLEMS_SHOWN = 20;
 /** A slow compile must not be reported `unknown` after the 15s default */
 const UPLOAD_TIMEOUT_MILLIS = 30_000;
 
@@ -75,9 +71,6 @@ export const errorMessage = (e: unknown) =>
 
 const sha256 = (text: string) =>
     createHash("sha256").update(text).digest("hex");
-
-export const scriptLines = (text: string) =>
-    text.replace(/\n$/, "").split("\n");
 
 export const notAttempted = (script: number, sha256 = ""): UploadResult => ({
     outcome: "not_attempted",
@@ -145,41 +138,6 @@ export function scrubDeep<T>(value: T, scrub: (text: string) => string): T {
 // Files
 // ---------------------------------------------------------------------------
 
-/**
- * Finds what the editor would not take as sent. A blank line ends the upload
- * and the lines after it run as editor commands, `~` counts as blank, a full
- * buffer does the same, and longer lines are split. Downloads trim the end of
- * the text, so a read-back can't check spaces after the last line.
- */
-function textProblems(text: string): string[] {
-    const lines = scriptLines(text);
-    const problems: string[] = [];
-    if (lines.length > MAX_SCRIPT_LINES) {
-        problems.push(`${lines.length} lines, limit ${MAX_SCRIPT_LINES}`);
-    }
-    if (/\s$/.test(lines[lines.length - 1])) {
-        problems.push(`line ${lines.length}: trailing whitespace on last line`);
-    }
-    lines.forEach((line, index) => {
-        const report = (reason: string) =>
-            problems.push(`line ${index + 1}: ${reason}`);
-        if (!line.trim()) report("blank line");
-        if (line.startsWith("~")) report("starts with ~");
-        if (line.length > MAX_LINE_LENGTH) {
-            report(`${line.length} characters, limit ${MAX_LINE_LENGTH}`);
-        }
-        const badCharacter = line.match(/[^\t\x20-\x7e]/);
-        if (badCharacter) {
-            const code = badCharacter[0].codePointAt(0)!;
-            const hex = code.toString(16).toUpperCase().padStart(4, "0");
-            report(
-                `character U+${hex} at column ${badCharacter.index! + 1} is not printable ASCII or tab`,
-            );
-        }
-    });
-    return problems;
-}
-
 /** Reads `S<number>.gsl` files; any problem refuses the whole run. */
 export function loadScriptFiles(paths: string[]): ScriptFile[] {
     if (paths.length === 0)
@@ -202,12 +160,15 @@ export function loadScriptFiles(paths: string[]): ScriptFile[] {
         // CRLF is folded, as the hash already does; a lone CR is refused below.
         const text = readFileNoSymlink(filePath).replace(/\r\n/g, "\n");
         const problems = textProblems(text);
-        if (problems.length > 0) {
-            const shown = problems.slice(0, MAX_PROBLEMS_SHOWN).join("; ");
-            const hidden = problems.length - MAX_PROBLEMS_SHOWN;
-            throw new Error(
-                `${filePath}: ${hidden > 0 ? `${shown}; ${hidden} more` : shown}`,
+        // Downloads trim the end of the text, so the read-back can't check it.
+        const lines = scriptLines(text);
+        if (/\s$/.test(lines[lines.length - 1])) {
+            problems.push(
+                `line ${lines.length}: trailing whitespace on last line`,
             );
+        }
+        if (problems.length > 0) {
+            throw new Error(`${filePath}: ${listProblems(problems)}`);
         }
         return {
             script,
@@ -652,8 +613,15 @@ export async function uploadSession({
                     const file = files[i];
                     // Read again for each script: the earlier uploads' time
                     // would otherwise be a gap a freeze could land in.
-                    const frozen = (await fetchFrozenResources(client))
-                        .script?.[file.script];
+                    const { script: frozenScripts } =
+                        await fetchFrozenResources(client, (message) =>
+                            audit.record({
+                                event: "freeze_list",
+                                script: file.script,
+                                message,
+                            }),
+                        );
+                    const frozen = frozenScripts?.[file.script];
                     if (frozen) {
                         refused(
                             i,

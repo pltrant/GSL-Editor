@@ -28,14 +28,14 @@ import {
 const DEV_CREDS: LoginCredentials = {
     account: "test",
     instance: "GS4D",
-    character: "TestChar",
+    character: "ToolsTest",
     password: "testpass",
 };
 
 const PRIME_CREDS: LoginCredentials = {
     account: "test",
     instance: "GS3",
-    character: "TestChar",
+    character: "ToolsTest",
     password: "testpass",
 };
 
@@ -819,6 +819,19 @@ suite("MCP File Symlink Refusal", () => {
         fs.symlinkSync(path.join(dir, ".env"), path.join(dir, "swap.gsl"));
 
         assertRefused(await withSwappedPath(() => compileCheck("swap.gsl")));
+    });
+
+    test("compile refuses a parent swapped for a symlink", async function () {
+        if (process.platform !== "linux") this.skip();
+        fs.mkdirSync(path.join(dir, "real"));
+        fs.writeFileSync(path.join(dir, "real", "a.gsl"), SECRET);
+        fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+
+        assertRefused(
+            await withSwappedPath(() =>
+                compileCheck(path.join("link", "a.gsl")),
+            ),
+        );
     });
 
     test("compile refuses a non-.gsl path", async () => {

@@ -213,6 +213,7 @@ suite("MCP daemon process isolation", function () {
                     GSL_PASSWORD: "test-only",
                     GSL_MCP_DEBUG: "1",
                     GSL_MCP_SOCKET_PATH: path.join(home, "daemon.sock"),
+                    GSL_MCP_CALL_LOG_DIR: path.join(home, "calls"),
                     FAKE_GAME_PORT: String(
                         (gameServer.address() as net.AddressInfo).port,
                     ),
@@ -259,7 +260,11 @@ suite("MCP daemon process isolation", function () {
             daemon.kill("SIGTERM");
             await ended;
 
+            assert.ok(received.startsWith("secret-game-key\n"));
             assert.ok(received.endsWith("quit\n"));
+            const log = stderr.join("\n");
+            assert.match(log, /Connection#connect .*"port":\d+/);
+            assert.doesNotMatch(log, /secret-|test-only/);
             assert.strictEqual(await exited, 0);
             // The exit hook also writes the quit, but only the awaited
             // logout sees the socket close before the daemon exits.
@@ -271,6 +276,27 @@ suite("MCP daemon process isolation", function () {
                 stderr
                     .slice(shutdownAt)
                     .some((line) => line.includes("Connection#socketClose()")),
+            );
+            assert.deepStrictEqual(
+                fs
+                    .readdirSync(path.join(home, "calls"))
+                    .flatMap((day) =>
+                        fs
+                            .readFileSync(path.join(home, "calls", day), "utf8")
+                            .trim()
+                            .split("\n"),
+                    )
+                    .map((line) => JSON.parse(line))
+                    .filter(({ event }) => event !== "end")
+                    .map(({ event, action, reason }) => [
+                        event,
+                        action ?? reason,
+                    ]),
+                [
+                    ["start", "task"],
+                    ["start", "login"],
+                    ["disconnect", "shutting down during /agent"],
+                ],
             );
         } finally {
             daemon.kill("SIGKILL");

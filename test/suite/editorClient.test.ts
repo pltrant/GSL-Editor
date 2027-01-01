@@ -1,5 +1,6 @@
 import * as assert from "assert";
 import * as os from "os";
+import { mock } from "node:test";
 import { AddressInfo, createServer, Server, Socket } from "net";
 import {
     DEFAULT_KEEPALIVE_INTERVAL_MILLIS,
@@ -11,6 +12,7 @@ import {
 } from "../../gsl/editorClient";
 import { BaseGameClient } from "../../gsl/gameClients";
 import { EAccessClient } from "../../gsl/eaccessClient";
+import { enableFakeClock } from "./fakeClock";
 
 suite("OutputProcessor", () => {
     function collect(): { lines: string[]; output: OutputProcessor } {
@@ -120,7 +122,7 @@ suite("Editor client login changes", () => {
     const loginFor = (instance: string) => ({
         account: "test",
         instance,
-        character: "TestChar",
+        character: "EditorTest",
         password: "testpass",
     });
 
@@ -261,7 +263,7 @@ suite("Editor client keepalive", () => {
                 login: {
                     account: "test",
                     instance: "GS4D",
-                    character: "TestChar",
+                    character: "EditorTest",
                     password: "testpass",
                 },
                 console: { log: () => {} },
@@ -439,7 +441,7 @@ suite("Editor client connections", () => {
                 login: {
                     account: "test",
                     instance: "GS4D",
-                    character: "TestChar",
+                    character: "EditorTest",
                     password: "testpass",
                 },
                 console: { log },
@@ -577,7 +579,12 @@ suite("Editor client connections", () => {
         const loginHeld = new Promise<void>((resolve) => {
             releaseLogin = resolve;
         });
+        let loginStarted!: () => void;
+        const loginReached = new Promise<void>((resolve) => {
+            loginStarted = resolve;
+        });
         EAccessClient.quickLogin = (async () => {
+            loginStarted();
             await loginHeld;
             return {
                 sal: { gamehost: "127.0.0.1", gameport: gamePort, key: "key" },
@@ -599,10 +606,15 @@ suite("Editor client connections", () => {
                 code: "ECONNRESET",
             });
             // Starts an in-place reconnect, held at the play.net login.
+            enableFakeClock({ apis: ["setTimeout"] });
             first.server.socket.emit("error", error);
+            await new Promise((resolve) => setImmediate(resolve));
+            mock.timers.tick(5_000);
+            await loginReached;
+            mock.timers.reset();
             assert.strictEqual(first.hasServerConnection(), false);
 
-            // A task in that window replaces the client.
+            first.destroy();
             const second = await run(queue);
             assert.notStrictEqual(second, first);
 
@@ -611,6 +623,7 @@ suite("Editor client connections", () => {
             assert.strictEqual(first.hasServerConnection(), false);
             second.destroy();
         } finally {
+            mock.timers.reset();
             EAccessClient.quickLogin = originalQuickLogin;
         }
     });

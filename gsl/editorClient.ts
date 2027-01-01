@@ -1,3 +1,4 @@
+import { once } from "events";
 import * as path from "path";
 import {
     CommandScriptErrorDetector,
@@ -7,8 +8,22 @@ import {
 import { CommandTimeoutDiagnostics } from "./commandTimeoutDiagnostics";
 import { executeRolloutCommand, probeSession, RolloutItem } from "./rollout";
 
+import { describeFailure, logCallStart, logDisconnect } from "./callLog";
 import { BaseGameClient, GameClientOptions } from "./gameClients";
 import { EAccessClient } from "./eaccessClient";
+import {
+    loginAnswered,
+    loginUnanswered,
+    takeLogin,
+    throwIfPaused,
+} from "./loginPause";
+import {
+    connectionEnded,
+    loginFailed,
+    reloginReason,
+    reloginWait,
+} from "./loginWait";
+import { TimeLimit } from "./util/timeLimit";
 
 /** Output of `/ms` or `/mv`; captured by `modifyScript()` */
 export interface ScriptProperties {
@@ -76,7 +91,12 @@ const rx_login_complete =
     /^ \* (?<name>\S+) \[(?<account>\S+) \((?<client>[^\)]+)\) (?<index>\d+)] joins the adventure\.$/;
 
 const rx_quest_status = /QUEST STATUS/;
-const rx_aborted = /(?:Script edit|Modification) aborted\./;
+/**
+ * The editor's closing lines, `rx_aborted` and `rx_compiled`, are whole lines
+ * with at most its prompt in front: a compile error can quote a script line
+ * with the same words.
+ */
+const rx_aborted = /^(?:Edt:)?(?:Script edit|Modification) aborted\.$/;
 /** Followed only for the requested script, and only ever with `/mv` */
 const rx_getverb =
     /Error: Script #(?<script>\d+) is a verb\. Please use \/mv (?<verb>.+?) instead\./;
@@ -95,7 +115,7 @@ const rx_compile_fail =
 
 const rx_compile_error = /^\s*(?<line>\d+)\s:\s(?<message>.*?)$/;
 
-const rx_compiled = /Compile ok\./;
+const rx_compiled = /^(?:Edt:)?Compile ok\.$/;
 
 const rx_modified =
     /On\s(?<dow>\w+)\s(?<month>\w+) \s?(?<day>\d+) (?<hh>\d+)\:(?<mm>\d+)\:(?<ss>\d+) (?<year>\d+)$/;
@@ -133,12 +153,20 @@ export const KEEPALIVE_COMMAND = "time";
  */
 export const DEFAULT_KEEPALIVE_INTERVAL_MILLIS = 180_000;
 let keepAliveIntervalMillis = DEFAULT_KEEPALIVE_INTERVAL_MILLIS;
+/**
+ * All that is logged of a command: its name and number, or what `/agent` is
+ * asked for. The rest can name a player.
+ */
+const rx_logged_command = /^\/(?:agent [\w/-]{1,30}|\w+(?: \d+\b)?)/;
 /** The current partial line is nothing but a game prompt */
 const rx_prompt_only = /^(?:GN?>|>)+$/;
 
 /**
- * A login with this set is refused unless EAccess reports the game as
- * DEVELOPMENT, before any game connection is made.
+ * A login with `requireDevelopment` set is refused unless EAccess reports the
+ * game as DEVELOPMENT. One with `requireLaunch` is refused unless EAccess
+ * reports it as DEVELOPMENT exactly when `development` says so and sends it to
+ * `address`, a host and port. Both are checked before any game connection is
+ * made.
  */
 export type InitOptions = {
     login: {
@@ -147,6 +175,7 @@ export type InitOptions = {
         character: string;
         password: string;
         requireDevelopment?: boolean;
+        requireLaunch?: { development: boolean; address: string };
     };
     console: { log: (...args: any[]) => void };
     downloadLocation: string;
@@ -229,7 +258,18 @@ const NON_RESETTABLE_ERROR_NAMES = new Set([
     // Definitive server failures can keep the connection; unknown outcomes reset.
     "RolloutCommandError",
     "CommandScriptError",
+    "ServerNotAnsweringError",
 ]);
+
+/** Why a failed task costs the connection, for the call log */
+function resetReason({ name, message }: Error): string {
+    if (name === "EditorClientTaskTimeoutError") {
+        return `a call took over ${taskQueueTimeout / 1000} seconds`;
+    }
+    if (name === "ReplyWithoutEndError") return "a reply had no end";
+    if (/timed out/.test(message)) return "no reply in time";
+    return "a task failed";
+}
 
 function getErrorCode(error: Error): string | undefined {
     const code = (error as Error & { code?: unknown }).code;
@@ -308,6 +348,7 @@ class TaskQueueProcessor {
     private connectionFailures = 0;
     private closed = false;
     private lastConnectionFailureAt = 0;
+    private taskLimit: TimeLimit | undefined;
 
     constructor() {
         this.taskQueue = [];
@@ -343,6 +384,7 @@ class TaskQueueProcessor {
         const taskExecution = this.createTaskExecution();
 
         this.isProcessingTask = true;
+        const logEnd = logCallStart("task", initOptions.login);
         try {
             const result = await this.runTaskWithTimeout(
                 async () => {
@@ -356,19 +398,21 @@ class TaskQueueProcessor {
                 () => taskExecution.abortController.abort(),
             );
             if (!this.isTaskLeaseActive(taskExecution.leaseId)) {
-                reject(new StaleEditorClientTaskError());
-                return;
+                throw new StaleEditorClientTaskError();
             }
+            logEnd();
             resolve(result);
         } catch (e: unknown) {
             const error = e instanceof Error ? e : new Error(String(e));
+            logEnd(error);
             if (shouldResetClient(error)) {
-                void this.resetClients();
+                void this.resetClients(resetReason(error));
             }
             reject(error);
         } finally {
             this.endTaskLease(taskExecution.leaseId);
             this.isProcessingTask = false;
+            this.client?.commandsDone();
             if (this.taskQueue.length > 0) {
                 this.scheduleTick(TaskQueueProcessor.FREQUENCY_MILLIS);
             }
@@ -419,7 +463,9 @@ class TaskQueueProcessor {
         } catch {
             // No answer: the session is dead. Log it out so the next task
             // signs in again instead of writing to a dead socket.
-            if (this.client === client) void this.disposeClient(client);
+            if (this.client === client) {
+                void this.disposeClient(client, "a keepalive failed");
+            }
         } finally {
             this.isProcessingTask = false;
             if (this.taskQueue.length > 0) this.scheduleTick(0);
@@ -432,7 +478,7 @@ class TaskQueueProcessor {
         onTimeout: () => void,
     ): Promise<T> {
         return new Promise<T>((resolve, reject) => {
-            const timeout = setTimeout(() => {
+            const limit = new TimeLimit(() => {
                 onTimeout();
                 reject(
                     new EditorClientTaskTimeoutError(
@@ -440,11 +486,12 @@ class TaskQueueProcessor {
                     ),
                 );
             }, TaskQueueProcessor.TASK_TIMEOUT_MILLIS);
+            this.taskLimit = limit;
 
             Promise.resolve()
                 .then(() => task())
                 .then(resolve, reject)
-                .finally(() => clearTimeout(timeout));
+                .finally(() => limit.clear());
         });
     }
 
@@ -478,16 +525,16 @@ class TaskQueueProcessor {
         }
     }
 
-    private disposeClient(client: EditorClient): Promise<void> {
+    private disposeClient(client: EditorClient, reason: string): Promise<void> {
         // Clear refs first so the invalidation handlers see a deliberate close.
         this.clearClientRefs(client);
-        return client.destroy();
+        return client.destroy(reason);
     }
 
     /** Logs out for good: later tasks fail instead of logging in again. */
     close(): Promise<void> {
         this.closed = true;
-        return this.resetClients();
+        return this.resetClients("shutting down");
     }
 
     private throwIfClosed(): void {
@@ -497,20 +544,25 @@ class TaskQueueProcessor {
     }
 
     /** Logs out the cached sessions; resolves once their sockets close. */
-    private async resetClients(): Promise<void> {
+    private async resetClients(reason: string): Promise<void> {
         const closing: Promise<void>[] = [];
         if (this.pendingClient && this.pendingClient !== this.client) {
-            closing.push(this.disposeClient(this.pendingClient));
+            closing.push(this.disposeClient(this.pendingClient, reason));
         }
         if (this.client) {
-            closing.push(this.disposeClient(this.client));
+            closing.push(this.disposeClient(this.client, reason));
         }
         await Promise.all(closing);
     }
 
+    /** True if the next task needs no login */
+    isConnected(): boolean {
+        return this.client?.hasServerConnection() ?? false;
+    }
+
     private pruneDisconnectedClient(): void {
         if (this.client && !this.client.hasServerConnection()) {
-            void this.resetClients();
+            void this.resetClients("the connection was lost");
         }
     }
 
@@ -540,6 +592,10 @@ class TaskQueueProcessor {
         };
         client.on("error", invalidate);
         client.on("quit", invalidate);
+        client.on(
+            "loginWait",
+            (wait: Promise<void>) => void this.taskLimit?.pauseDuring(wait),
+        );
     }
 
     /**
@@ -590,6 +646,16 @@ class TaskQueueProcessor {
         taskExecution: TaskExecution,
     ): Promise<EditorClient> {
         this.assertTaskActive(taskExecution);
+        // A login that the client has begun by itself after a reset is used.
+        // One that still waits is replaced, so that only one goes out.
+        if (
+            this.client?.reconnecting &&
+            this.client.matchesLogin(options.login) &&
+            !reloginWait(options.login)
+        ) {
+            await this.client.reconnecting;
+            this.assertTaskActive(taskExecution);
+        }
         this.pruneDisconnectedClient();
         this.assertTaskActive(taskExecution);
         if (this.client) {
@@ -601,20 +667,31 @@ class TaskQueueProcessor {
             options.console.log(
                 "[editorClient] Login changed, reconnecting with the new login",
             );
-            void this.disposeClient(this.client);
+            void this.disposeClient(this.client, "the login changed");
         }
 
         const { login, onCreate } = options;
-        const attemptLogin = async () => {
+        // Before the backoff, so that a call in a pause fails at once.
+        throwIfPaused(login);
+        const attemptLogin = async (attempt?: string) => {
+            if (reloginWait(login)) {
+                options.console.log(
+                    "[editorClient] Waiting until 5 seconds after the last disconnect before logging in again",
+                );
+            }
             const client = this.createEditorClient(options);
             this.pendingClient = client;
             this.attachClientInvalidationHandlers(client);
             try {
-                await client.login(login, taskExecution.abortController.signal);
+                await client.login(
+                    login,
+                    taskExecution.abortController.signal,
+                    attempt,
+                );
                 // A login that finishes after shutdown started is logged out.
                 this.assertTaskActive(taskExecution);
             } catch (e) {
-                void this.disposeClient(client);
+                void this.disposeClient(client, "the login failed");
                 throw e;
             }
             return client;
@@ -643,7 +720,7 @@ class TaskQueueProcessor {
             this.assertTaskActive(taskExecution);
             await delay(500, taskExecution.abortController.signal);
             this.assertTaskActive(taskExecution);
-            createdClient = await attemptLogin();
+            createdClient = await attemptLogin("second try");
         }
         this.clearClientRefs(createdClient);
         this.client = createdClient;
@@ -678,17 +755,28 @@ export const withClientForInstance = async <T>(
     return processor.enqueueTask(initOptions, task);
 };
 
+/** True if `withClientForInstance` has an open session for this key. */
+export const isInstanceConnected = (instanceKey: string): boolean =>
+    processorRegistry.get(instanceKey)?.isConnected() ?? false;
+
+/** A login that names what EAccess must report before the game is connected */
+export type GatedLogin = InitOptions["login"] &
+    (
+        | { requireDevelopment: true }
+        | { requireLaunch: { development: boolean; address: string } }
+    );
+
 /**
  * Runs `task` on its own login, outside the task queues, for a process that
- * does one job and exits. Only a Dev login is taken: `requireDevelopment` is
- * checked before the game is connected. Nothing logs, retries or reconnects.
+ * does one job and exits. The login must name its gate, which is checked
+ * before the game is connected. Nothing logs, retries or reconnects.
  * The session logs out after the task resolves, unless the task left the script
  * editor open, in which case the socket is dropped instead: `quit` there would
  * write the buffer. If the task rejects, the connection drops or `signal`
  * aborts, the socket is dropped without logging out: see `EditorClient.drop`.
  */
 export const withOneShotEditorClient = <T>(
-    login: InitOptions["login"] & { requireDevelopment: true },
+    login: GatedLogin,
     task: ClientTask<Promise<T>>,
     signal?: AbortSignal,
 ): Promise<T> => new EditorClient({}).runOneShot(login, task, signal);
@@ -724,6 +812,11 @@ class EditorClient extends BaseGameClient {
     private static AUTO_RECONNECT_INTERVAL_MILLIS = 60_000;
     private autoReconnectSuspended = false;
     private destroyed = false;
+    /** What the running task last asked the game, as it may be logged */
+    private runningCommand: string | undefined;
+    /** Set during a reconnect after a reset; never rejects */
+    reconnecting: Promise<void> | undefined;
+    private replyLimit: TimeLimit | undefined;
     private lastAutoReconnectAt = 0;
     /** When the last command was sent; the server's idle clock */
     lastCommandAt = Date.now();
@@ -734,6 +827,8 @@ class EditorClient extends BaseGameClient {
     private endKeepAlive: (() => void) | undefined;
     /** Set while the script editor is open, where `quit` writes the buffer */
     private editorOpen = false;
+    /** Where EAccess sent the last login, without its key */
+    launched?: { gamecode: string; host: string; port: number };
 
     matchesLogin(login: InitOptions["login"]): boolean {
         return ["account", "instance", "character"].every(
@@ -754,9 +849,42 @@ class EditorClient extends BaseGameClient {
         );
     }
 
-    destroy(): Promise<void> {
+    destroy(reason = "closed by the editor"): Promise<void> {
+        if (this.server && !this.destroyed) {
+            const command = this.interactive && this.runningCommand;
+            this.connectionEnded(
+                command ? `${reason} during ${command}` : reason,
+            );
+        }
         this.destroyed = true;
         return super.destroy();
+    }
+
+    protected serverClosed(): void {
+        // destroy() has already logged a deliberate close.
+        if (!this.destroyed) this.connectionLost("closed by the server");
+        super.serverClosed();
+    }
+
+    /** The connection ended without us, so what it was doing matters. */
+    private connectionLost(reason: string): void {
+        const activity = !this.interactive
+            ? "the login"
+            : this.endKeepAlive
+              ? KEEPALIVE_COMMAND
+              : this.runningCommand;
+        this.connectionEnded(
+            `${reason} ${activity ? `during ${activity}` : "while idle"}`,
+        );
+    }
+
+    private connectionEnded(reason: string): void {
+        logDisconnect(this.loginDetails, reason);
+        connectionEnded(
+            this.loginDetails,
+            reason,
+            this.server?.closed ?? Promise.resolve(),
+        );
     }
 
     /**
@@ -765,13 +893,16 @@ class EditorClient extends BaseGameClient {
      * buffer.
      */
     drop(): void {
+        if (this.server && !this.destroyed) {
+            this.connectionEnded("dropped without a logout");
+        }
         this.destroyed = true;
         this.server?.drop();
     }
 
     /** @see withOneShotEditorClient */
     runOneShot<T>(
-        login: InitOptions["login"] & { requireDevelopment: true },
+        login: GatedLogin,
         task: ClientTask<Promise<T>>,
         signal?: AbortSignal,
     ): Promise<T> {
@@ -956,12 +1087,30 @@ class EditorClient extends BaseGameClient {
         });
     }
 
+    /** The task is over, so a reset must not send its last command again. */
+    commandsDone(): void {
+        this.retryCommand = "";
+        this.runningCommand = undefined;
+    }
+
     private trySend(command: string, echo?: boolean): void {
         this.retryCommand = command;
+        // A letter for the script editor belongs to the command that opened it.
+        this.runningCommand =
+            rx_logged_command.exec(command)?.[0] ?? this.runningCommand;
         this.send(command, echo);
     }
 
+    /**
+     * The time limit of a command that is sent again after a reset. The wait
+     * before that login doesn't count.
+     */
+    private limitReply(onReached: () => void, millis: number): TimeLimit {
+        return (this.replyLimit = new TimeLimit(onReached, millis));
+    }
+
     protected serverError(error: any): void {
+        if (!this.destroyed) this.connectionLost(describeFailure(error));
         // A destroyed client's reconnect would log in a session nobody owns.
         if (this.autoReconnectSuspended || this.destroyed) {
             super.serverError(error);
@@ -977,7 +1126,7 @@ class EditorClient extends BaseGameClient {
         ) {
             this.lastAutoReconnectAt = now;
             this.cleanupServer();
-            this.reconnect()
+            this.reconnecting = this.reconnect()
                 .then(() => {
                     if (this.retryCommand.length > 0) {
                         this.send(this.retryCommand);
@@ -990,6 +1139,11 @@ class EditorClient extends BaseGameClient {
                     if (this.listenerCount("error") > 0) {
                         this.emit("error", error);
                     }
+                    // The failed login can have left a connection open.
+                    void this.destroy("the login failed");
+                })
+                .finally(() => {
+                    this.reconnecting = undefined;
                 });
         } else {
             super.serverError(error);
@@ -1014,7 +1168,7 @@ class EditorClient extends BaseGameClient {
                     );
                     result.lastModifiedDate = date;
                     this.off("text", processText);
-                    clearTimeout(timeout);
+                    timeout.clear();
                     resolve(result as ShowScriptOutput);
                     return;
                 }
@@ -1030,7 +1184,7 @@ class EditorClient extends BaseGameClient {
                 }
             });
             const processText = (text: string) => output.accumulate(text);
-            const timeout = setTimeout(() => {
+            const timeout = this.limitReply(() => {
                 this.off("text", processText);
                 reject(new Error("Script check timed out."));
             }, clientTimeout);
@@ -1052,7 +1206,7 @@ class EditorClient extends BaseGameClient {
             const finish = (settle: () => void) => {
                 settled = true;
                 this.off("text", processText);
-                clearTimeout(timeout);
+                timeout.clear();
                 settle();
             };
             const done = () => {
@@ -1105,7 +1259,7 @@ class EditorClient extends BaseGameClient {
                     done();
                 }
             };
-            const timeout = setTimeout(() => {
+            const timeout = this.limitReply(() => {
                 this.off("text", processText);
                 reject(
                     createNamedError(
@@ -1124,12 +1278,12 @@ class EditorClient extends BaseGameClient {
             const output = new OutputProcessor((line) => {
                 if (!line.match(rx_ss_check)) return;
                 const tokens = line.split(/\s\s+/);
-                clearTimeout(timeout);
+                timeout.clear();
                 this.off("text", processText);
                 resolve(tokens[tokens.length - 1]);
             });
             const processText = (text: string) => output.accumulate(text);
-            const timeout = setTimeout(() => {
+            const timeout = this.limitReply(() => {
                 this.off("text", processText);
                 reject(new Error("Script check timed out."));
             }, ssCheckeditTimeout);
@@ -1145,7 +1299,7 @@ class EditorClient extends BaseGameClient {
         const scriptProperties: Partial<ScriptProperties> = { new: false };
         return new Promise((resolve, reject) => {
             const modifyFailed = (reason: string, errorName?: string) => {
-                clearTimeout(timeout);
+                timeout.clear();
                 this.off("text", processText);
                 reject(
                     errorName
@@ -1199,7 +1353,7 @@ class EditorClient extends BaseGameClient {
                     return;
                 }
             });
-            const timeout = setTimeout(
+            const timeout = this.limitReply(
                 () => modifyFailed("Modification timed out."),
                 clientTimeout,
             );
@@ -1216,7 +1370,7 @@ class EditorClient extends BaseGameClient {
                     done = true;
                 }
                 if (done) {
-                    clearTimeout(timeout);
+                    timeout.clear();
                     this.editorOpen = true;
                     if (!keepalive) {
                         try {
@@ -1328,7 +1482,13 @@ class EditorClient extends BaseGameClient {
                     resolve(compileResults);
                     return;
                 }
-                if (rx_ready.test(line)) {
+                // Only once: a later line with these words, such as a compile
+                // error that quotes the script, would send the lines again,
+                // and by then the editor takes them as commands.
+                if (
+                    compileResults.status === ScriptCompileStatus.Unknown &&
+                    rx_ready.test(line)
+                ) {
                     compileResults.status = ScriptCompileStatus.Uploading;
                     lines.forEach((line) => this.send(line));
                     compileResults.status = ScriptCompileStatus.Uploaded;
@@ -1399,13 +1559,64 @@ class EditorClient extends BaseGameClient {
         });
     }
 
-    async reconnect(abortSignal?: AbortSignal) {
+    async reconnect(
+        abortSignal?: AbortSignal,
+        attempt = "again",
+    ): Promise<void> {
+        // Before the wait, so that a login in a pause fails at once.
+        throwIfPaused(this.loginDetails);
+        const wait = reloginWait(this.loginDetails);
+        if (wait && !abortSignal?.aborted) {
+            this.emit("loginWait", wait);
+            void this.replyLimit?.pauseDuring(wait);
+            // A login that is cancelled meanwhile doesn't sit out the wait.
+            await Promise.race(
+                abortSignal ? [wait, once(abortSignal, "abort")] : [wait],
+            );
+            if (this.destroyed) {
+                throw createAbortError("Editor client was destroyed.");
+            }
+        }
+        // Before the login is taken, which in a pause is this minute's.
+        throwIfAborted(abortSignal, "Editor client login cancelled.");
+        takeLogin(this.loginDetails);
+        const reason = reloginReason(this.loginDetails);
+        const logEnd = logCallStart(
+            "login",
+            this.loginDetails,
+            reason
+                ? `${attempt}: ${reason}`
+                : "first login since the daemon started",
+        );
+        try {
+            await this.startSession(abortSignal);
+        } catch (e) {
+            const error = e instanceof Error ? e : new Error(String(e));
+            logEnd(error);
+            loginFailed(
+                this.loginDetails,
+                ["AbortError", "QuickLoginCancelledError"].includes(error.name)
+                    ? "the login was cancelled"
+                    : "the login failed",
+            );
+            throw e;
+        }
+        logEnd();
+    }
+
+    private async startSession(abortSignal?: AbortSignal): Promise<void> {
         throwIfAborted(abortSignal, "Editor client login cancelled.");
         const error: any = (e: Error) => {
             error.caught = e;
         };
-        const { account, password, instance, character, requireDevelopment } =
-            this.loginDetails;
+        const {
+            account,
+            password,
+            instance,
+            character,
+            requireDevelopment,
+            requireLaunch,
+        } = this.loginDetails;
         const launch = await EAccessClient.quickLogin(
             account,
             password,
@@ -1423,6 +1634,25 @@ class EditorClient extends BaseGameClient {
                 `Refusing to connect: EAccess does not report ${instance} as DEVELOPMENT.`,
             );
         }
+        if (
+            requireLaunch &&
+            launch.loginDetails.development !== requireLaunch.development
+        ) {
+            throw new Error(
+                `Refusing to connect: EAccess reports ${instance} as ${launch.loginDetails.development ? "a" : "no"} DEVELOPMENT game.`,
+            );
+        }
+        const address = `${sal.gamehost}:${sal.gameport}`;
+        if (requireLaunch && address !== requireLaunch.address) {
+            throw new Error(
+                `Refusing to connect: EAccess sends ${instance} to ${address}, not to ${requireLaunch.address}.`,
+            );
+        }
+        this.launched = {
+            gamecode: sal.gamecode,
+            host: sal.gamehost,
+            port: sal.gameport,
+        };
         throwIfAborted(abortSignal, "Editor client login cancelled.");
         // Destroyed during the play.net login, e.g. replaced by the task
         // queue: connecting now would log in over its replacement.
@@ -1431,12 +1661,27 @@ class EditorClient extends BaseGameClient {
         }
         this.interactive = false;
         this.connect(sal);
-        return await this.isInteractive(abortSignal);
+        try {
+            await this.isInteractive(abortSignal);
+        } catch (e) {
+            // Only the game prompt is an answer: a server that is down can
+            // still send "Please wait" and close the connection. A client that
+            // was destroyed during its login no longer hears an answer.
+            const deliberate =
+                this.destroyed && e instanceof EditorClientLoginTimeoutError;
+            if (!deliberate) loginUnanswered(this.loginDetails);
+            throw e;
+        }
+        loginAnswered(this.loginDetails);
     }
 
-    async login(loginDetails: any, abortSignal?: AbortSignal) {
+    async login(
+        loginDetails: any,
+        abortSignal?: AbortSignal,
+        attempt?: string,
+    ): Promise<void> {
         this.loginDetails = loginDetails;
-        return await this.reconnect(abortSignal);
+        return await this.reconnect(abortSignal, attempt);
     }
 
     /**
@@ -1487,7 +1732,7 @@ class EditorClient extends BaseGameClient {
                 const report = scriptErrors?.record(line);
                 if (report) {
                     this.off("text", processText);
-                    clearTimeout(timeout);
+                    timeout.clear();
                     reject(commandScriptError(command, report, { seenStart }));
                     return;
                 }
@@ -1496,7 +1741,7 @@ class EditorClient extends BaseGameClient {
                     // Check abort pattern before start marker
                     if (abortPattern && line.match(abortPattern)) {
                         this.off("text", processText);
-                        clearTimeout(timeout);
+                        timeout.clear();
                         resolve([line]);
                         return;
                     }
@@ -1513,7 +1758,7 @@ class EditorClient extends BaseGameClient {
                 if (line.match(captureEnd)) {
                     if (includeEndLine) lines.push(line);
                     this.off("text", processText);
-                    clearTimeout(timeout);
+                    timeout.clear();
                     resolve(lines);
                     return;
                 }
@@ -1527,7 +1772,7 @@ class EditorClient extends BaseGameClient {
             this.on("text", processText);
 
             // Handle timeout
-            const timeout = setTimeout(() => {
+            const timeout = this.limitReply(() => {
                 this.off("text", processText);
                 reject(
                     diagnostics.timeoutError({

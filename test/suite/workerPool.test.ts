@@ -9,6 +9,7 @@ import {
     InitOptions,
     ScriptCompileResults,
 } from "../../gsl/editorClient";
+import { ServerNotAnsweringError } from "../../gsl/loginPause";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -35,6 +36,7 @@ function orchestrator(
         options: InitOptions,
         task: ClientTask<T>,
     ) => Promise<T>,
+    isConnected?: (key: string) => boolean,
 ) {
     return new AgentToolOrchestrator(
         {
@@ -44,6 +46,7 @@ function orchestrator(
             console: { log: () => {} },
         },
         run,
+        isConnected,
     );
 }
 
@@ -91,6 +94,46 @@ suite("MCP character worker pool", () => {
             "two",
             "three",
         ]);
+    });
+
+    test("a connected character takes the calls of one that can't log in", async () => {
+        const gate = deferred<string[]>();
+        const assignments: string[] = [];
+        let connected = true;
+        const orch = orchestrator(
+            [first, second],
+            async <T>(
+                _key: string,
+                options: InitOptions,
+                task: ClientTask<T>,
+            ) => {
+                const { character } = options.login;
+                assignments.push(character);
+                if (character === "Second" || !connected) {
+                    throw new ServerNotAnsweringError("GS4D", 0, 0);
+                }
+                return task({
+                    executeCommand: () => gate.promise,
+                } as unknown as EditorClientInterface);
+            },
+            (key) => connected && key.includes("first"),
+        );
+        const requests = ["one", "two", "three"].map((verb) =>
+            orch.getVerbData(verb),
+        );
+        await tick();
+        // The two calls that Second can't take wait for First.
+        assert.deepStrictEqual(assignments, ["First", "Second"]);
+        gate.resolve(["answer"]);
+        assert.deepStrictEqual(await Promise.all(requests), [
+            "answer",
+            "answer",
+            "answer",
+        ]);
+        assert.deepStrictEqual(assignments.slice(2), ["First", "First"]);
+
+        connected = false;
+        await assert.rejects(orch.getVerbData("four"), /isn't answering/);
     });
 
     test("a failed worker task releases its character to the next request", async () => {

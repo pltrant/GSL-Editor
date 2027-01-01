@@ -190,7 +190,7 @@ export class EAccessClient extends EventEmitter {
                 this.socket.on("data", (data) =>
                     this.console.log(
                         "EAccess:socket:data",
-                        JSON.stringify(data.toString("ascii")),
+                        `${data.length} bytes`,
                     ),
                 );
             }
@@ -236,6 +236,26 @@ export class EAccessClient extends EventEmitter {
         }
     }
 
+    /**
+     * Logs a reply without its login keys. One of another type may be the rest
+     * of a reply that arrived in two parts, so only its size is logged.
+     */
+    private logReply(type: string, reply: Array<string>) {
+        if (!this.debug) return;
+        const isSecret = (field: string, index: number) =>
+            (type === "A" && index > 2) || /^key=/i.test(field);
+        this.console.log(
+            `EAccess: ${type} =>`,
+            reply[0] === type
+                ? JSON.stringify(
+                      reply.map((field, index) =>
+                          isSecret(field, index) ? "<redacted>" : field,
+                      ),
+                  )
+                : `unexpected reply, ${reply.join("\t").length} characters`,
+        );
+    }
+
     authorize(account: string, password: string) {
         if (this.status == STATUS_READY) {
             const hashedp = this.hashPassword(password);
@@ -273,27 +293,16 @@ export class EAccessClient extends EventEmitter {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
         let [code, account, result, key, owner] = reply;
-        if (this.debug) {
-            this.console.log("EAccess: A =>", JSON.stringify(reply));
-        }
+        this.logReply("A", reply);
         switch (result) {
             case "KEY":
                 break;
             case ERROR_NORECORD:
             case ERROR_PASSWORD:
-                if (this.debug) {
-                    this.console.log("EAccess Error", result, response);
-                }
                 this.emit(EVENT_PROBLEM, result, response);
                 this.close();
                 return;
             default:
-                if (this.debug) {
-                    this.console.log(
-                        "EAccess unhandled A response: %s",
-                        response,
-                    );
-                }
                 this.emit(EVENT_PROBLEM, ERROR_UNKNOWN, response);
                 this.close();
                 return;
@@ -308,9 +317,7 @@ export class EAccessClient extends EventEmitter {
     private receiveGameList(data: Buffer) {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
-        if (this.debug) {
-            this.console.log("EAccess: M =>", JSON.stringify(reply));
-        }
+        this.logReply("M", reply);
         let codes = [];
         for (let n = 1; n < reply.length - 1; n += 2) {
             let code = reply[n].trim();
@@ -339,9 +346,7 @@ export class EAccessClient extends EventEmitter {
             let response = data.toString("ascii");
             let reply = response.split(RX_TAB_NL);
             let [tmp, access] = reply;
-            if (this.debug) {
-                this.console.log("EAccess: F =>", JSON.stringify(reply));
-            }
+            this.logReply("F", reply);
             let game = this.games[code];
             if (game) {
                 game.access = access.toLowerCase();
@@ -365,11 +370,9 @@ export class EAccessClient extends EventEmitter {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
         let [code, name, sub] = reply;
-        if (this.debug) {
-            this.console.log("EAccess: G =>", JSON.stringify(reply));
-        }
+        this.logReply("G", reply);
         if (code !== "G") {
-            this.emit(EVENT_PROBLEM, code, response);
+            this.emit(EVENT_PROBLEM, "G", response);
             this.close();
             return;
         }
@@ -381,11 +384,9 @@ export class EAccessClient extends EventEmitter {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
         let [code, type] = reply;
-        if (this.debug) {
-            this.console.log("EAccess: N =>", JSON.stringify(reply));
-        }
+        this.logReply("N", reply);
         if (code !== "N") {
-            this.emit(EVENT_PROBLEM, code, response);
+            this.emit(EVENT_PROBLEM, "N", response);
             this.close();
             return;
         }
@@ -403,11 +404,9 @@ export class EAccessClient extends EventEmitter {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
         let [code, characterCount, characterSlots] = reply;
-        if (this.debug) {
-            this.console.log("EAccess: C =>", JSON.stringify(reply));
-        }
+        this.logReply("C", reply);
         if (code !== "C") {
-            this.emit(EVENT_PROBLEM, code, response);
+            this.emit(EVENT_PROBLEM, "C", response);
             this.close();
             return;
         }
@@ -442,11 +441,9 @@ export class EAccessClient extends EventEmitter {
         let response = data.toString("ascii");
         let reply = response.split(RX_TAB_NL);
         let [code, status] = reply;
-        if (this.debug) {
-            this.console.log("EAccess: L =>", JSON.stringify(reply));
-        }
+        this.logReply("L", reply);
         if (code !== "L" || status !== "OK") {
-            this.emit(EVENT_PROBLEM, code, response);
+            this.emit(EVENT_PROBLEM, "L", response);
             this.close();
             return;
         }

@@ -6,8 +6,12 @@ import {
     EditorClientInterface,
     InitOptions,
     ScriptCompileResults,
+    isInstanceConnected,
     withClientForInstance,
 } from "./editorClient";
+import { isPaused, ServerNotAnsweringError } from "./loginPause";
+import { reloginWait } from "./loginWait";
+import { listProblems, textProblems } from "./scriptText";
 import { throwOnControlCharacters } from "./strings";
 
 // ---------------------------------------------------------------------------
@@ -33,6 +37,24 @@ export interface AgentToolOrchestratorDeps {
 }
 
 // ---------------------------------------------------------------------------
+// The /ss command
+// ---------------------------------------------------------------------------
+
+/** What `/ss` calls each GemStone server */
+export const GS_GAME_CODES: Record<GameInstance, string> = {
+    dev: "GS4D",
+    prime: "GS4",
+    platinum: "GS4X",
+    test: "GST",
+    shattered: "GSF",
+};
+export const rx_missing_script = /^Invalid script|^Script \d+ does not exist\./;
+/** The last line of the answer to `/ss <number> <game> raw` */
+export const rx_show_script_end = new RegExp(
+    `^On |^Unspecified Date|${rx_missing_script.source}`,
+);
+
+// ---------------------------------------------------------------------------
 // ToolOrchestrator
 // ---------------------------------------------------------------------------
 
@@ -48,6 +70,7 @@ export class AgentToolOrchestrator {
     constructor(
         private deps: AgentToolOrchestratorDeps,
         private runWithClient: typeof withClientForInstance = withClientForInstance,
+        private isConnected: typeof isInstanceConnected = isInstanceConnected,
     ) {}
 
     get downloadLocation(): string {
@@ -117,26 +140,65 @@ export class AgentToolOrchestrator {
         }
         // Reserve a free character for the entire operation. Pending requests
         // go to the next worker to finish, rather than queueing behind a busy one.
-        const creds =
-            pool.available.shift() ??
-            (await new Promise<LoginCredentials>((resolve) =>
+        const nextFree = () =>
+            new Promise<LoginCredentials>((resolve) =>
                 pool.waiting.push(resolve),
-            ));
-        const workerKey = JSON.stringify(
-            ["mcp", creds.account, creds.instance, creds.character].map(
-                (part) => part.trim().toLowerCase(),
-            ),
-        );
-        try {
-            return await this.runWithClient(
-                workerKey,
-                this.initOptionsFor(instance, creds),
-                (client) => task(client, creds),
             );
-        } finally {
+        const handOver = (creds: LoginCredentials) => {
             const next = pool.waiting.shift();
             if (next) next(creds);
             else pool.available.push(creds);
+        };
+        // A character that can't log in again yet takes no call until it can,
+        // so another one that is free sooner gets it. In a pause there is
+        // nothing to wait for: its calls fail at once.
+        const waitOf = (creds: LoginCredentials) =>
+            isPaused(creds) ? undefined : reloginWait(creds);
+        const release = (creds: LoginCredentials) => {
+            const wait = waitOf(creds);
+            if (wait) void wait.then(() => handOver(creds));
+            else handOver(creds);
+        };
+        const workerKey = (creds: LoginCredentials) =>
+            JSON.stringify(
+                ["mcp", creds.account, creds.instance, creds.character].map(
+                    (part) => part.trim().toLowerCase(),
+                ),
+            );
+        const isConnected = (creds: LoginCredentials) =>
+            this.isConnected(workerKey(creds));
+        // A free character can have lost its connection since its last call.
+        for (const idle of pool.available.splice(0)) {
+            if (waitOf(idle)) release(idle);
+            else pool.available.push(idle);
+        }
+        let creds = pool.available.shift() ?? (await nextFree());
+        for (;;) {
+            const worker = creds;
+            try {
+                const result = await this.runWithClient(
+                    workerKey(worker),
+                    this.initOptionsFor(instance, worker),
+                    (client) => task(client, worker),
+                );
+                release(worker);
+                return result;
+            } catch (e) {
+                if (
+                    !(e instanceof ServerNotAnsweringError) ||
+                    ![...unique.values()].some(isConnected)
+                ) {
+                    release(worker);
+                    throw e;
+                }
+            }
+            // This character can't log in now, but another one is still
+            // connected and takes the call. A waiting call gains nothing from
+            // this one, so it isn't handed on.
+            pool.available.push(worker);
+            const idle = pool.available.findIndex(isConnected);
+            creds =
+                idle < 0 ? await nextFree() : pool.available.splice(idle, 1)[0];
         }
     }
 
@@ -305,27 +367,19 @@ export class AgentToolOrchestrator {
                       test: "DRT",
                       shattered: "DRF",
                   }
-                : {
-                      dev: "GS4D",
-                      prime: "GS4",
-                      platinum: "GS4X",
-                      test: "GST",
-                      shattered: "GSF",
-                  };
+                : GS_GAME_CODES;
             // DR reports missing scripts after the Game header; GS can report
             // them before it. Recognize the error on either side of the header.
             const output = await this.executeShowCommand(
                 client,
                 `/ss ${scriptId} ${gameCodes[instance]} raw`,
                 /^Game: /,
-                /^On |^Unspecified Date|^Invalid script|^Script \d+ does not exist\./,
-                /^Invalid script|^Script \d+ does not exist\./,
+                rx_show_script_end,
+                rx_missing_script,
             );
             const error = output
                 .split("\n")
-                .find((line) =>
-                    /^Invalid script|^Script \d+ does not exist\./.test(line),
-                );
+                .find((line) => rx_missing_script.test(line));
             if (error) throw new Error(error);
             return output;
         });
@@ -361,13 +415,22 @@ export class AgentToolOrchestrator {
 
     /**
      * Uploads script content to the game's safety script on the dev server for
-     * compilation, and returns the compile results.
+     * compilation, and returns the compile results. Text that the editor would
+     * not take as sent is refused: the lines after a blank one would run as
+     * commands of the game.
      */
     async uploadAndCompileScript(
         content: string,
     ): Promise<ScriptCompileResults> {
         if (!content || content.match(/^\s*$/)) {
             throw new Error("Cannot upload an empty script file.");
+        }
+        // CRLF is a line end, as below. A lone CR is refused.
+        const problems = textProblems(content.replace(/\r\n/g, "\n"));
+        if (problems.length > 0) {
+            throw new Error(
+                `The script editor would not take this text as sent: ${listProblems(problems)}`,
+            );
         }
         return this.withClient("dev", async (client, creds) => {
             const safetyScript = creds.instance.startsWith("DR")

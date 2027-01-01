@@ -20,7 +20,13 @@ function loadCredentials(): Credentials {
         );
         process.exit(1);
     }
-    return JSON.parse(fs.readFileSync(credPath, "utf-8"));
+    try {
+        return JSON.parse(fs.readFileSync(credPath, "utf-8"));
+    } catch {
+        // The parser's text can quote the password.
+        console.error("Could not read tools/credentials.json as JSON.");
+        process.exit(1);
+    }
 }
 
 async function main() {
